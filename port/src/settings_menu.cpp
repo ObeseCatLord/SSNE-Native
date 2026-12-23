@@ -530,16 +530,42 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     ch |= ImGui::Checkbox("Swap sticks", &s.vr_swap_sticks);
     ImGui::SeparatorText("Weapons");
     ch |= ImGui::Checkbox("Left-handed", &s.vr_left_handed);
-    ch |= ImGui::Checkbox("Dot where the weapon points", &s.vr_laser);
+    ch |= ImGui::Checkbox("Aim lasers", &s.vr_laser);
+    if (s.vr_laser) {
+        ImGui::SetNextItemWidth(260);
+        ch |= ImGui::SliderInt("Laser length", &s.vr_laser_length, 5, 500, "%d m", ImGuiSliderFlags_Logarithmic);
+    }
+    ch |= ImGui::Checkbox("Ammunition readouts on the guns", &s.vr_ammo_screens);
+    ch |= ImGui::Checkbox("Sit in the driver's seat of vehicles", &s.vr_cockpit);
+    help("Hold a grip to take the steering wheel, or the submarine's control stick and throttle. The thumbsticks work too.\nOff: the game's own view from outside, steered with the thumbsticks.");
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderInt("Weapon angle", &s.vr_gun_pitch, -60, 60, "%d deg");
     help("Tilts the weapons up or down in your hand, if they don't point where you expect.");
+    if (ImGui::TreeNode("Position of each weapon")) {
+        static const char* const kGunNames[12] = {"Chainsaw", "Desert Hawk", "Uzis", "Double Shotgun", "Minigun", "Grenade Launcher", "Rocket Launcher",
+                                                  "Flamethrower", "Sniper Rifle", "Sirian Power Gun", "Cannon", "Serious Bomb"};
+        static int gun = 1;
+        ImGui::SetNextItemWidth(260);
+        ImGui::Combo("Weapon", &gun, kGunNames, 12);
+        float* o = s.vr_gun_offset[gun];
+        const char* const names[5] = {"Right", "Up", "Back", "Tilt up", "Turn right"};
+        for (int i = 0; i < 5; i++) {
+            ImGui::SetNextItemWidth(260);
+            ch |= ImGui::SliderFloat(names[i], &o[i], i < 3 ? -20.f : -30.f, i < 3 ? 20.f : 30.f, i < 3 ? "%.1f cm" : "%.1f deg");
+        }
+        if (ImGui::Button("Reset this weapon")) { for (int i = 0; i < 5; i++) o[i] = 0; ch = true; }
+        ImGui::TreePop();
+    }
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderFloat("Sniper scope", &s.vr_scope_zoom, 2, 12, "%.1fx");
     help("Hold the rifle to your eye to look through its scope. The zoom button switches between half, normal and\n"
          "double this magnification.");
+    ch |= ImGui::Checkbox("Scope always on", &s.vr_scope_live);
+    help("The scope shows its picture whenever you hold the rifle up, not only at the eye.");
     ImGui::SetNextItemWidth(260);
-    ch |= slider_pct("Vibration", s.vr_haptics, 0.f, 1.f);
+    ch |= slider_pct("Vibration of shots", s.vr_haptics, 0.f, 1.f);
+    ImGui::SetNextItemWidth(260);
+    ch |= slider_pct("Vibration when hurt", s.vr_haptics_hit, 0.f, 1.f);
     ImGui::SeparatorText("Picture");
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderInt("Resolution", &s.vr_resolution, 30, 200, "%d%%");
@@ -553,6 +579,10 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     ch |= ImGui::Combo("Foveated rendering", &s.vr_foveation, "Off\0With eye tracking\0Always\0");
     help("Full detail only where you look, less towards the edge of your view: saves GPU time.\n"
          "Always: without eye tracking the sharp area is the middle of the lenses.");
+    if (s.vr_foveation) {
+        ImGui::SetNextItemWidth(260);
+        ch |= ImGui::SliderInt("Sharp area", &s.vr_foveation_size, 50, 200, "%d%%");
+    }
     if (info.vr_running) {
         if (!info.vr_foveation) ImGui::TextColored(kWarn, "Your graphics driver can't do this (no shading rate images).");
         else if (!info.vr_gaze) ImGui::TextColored(kDim, "The runtime reports no eye tracking.");
@@ -566,10 +596,20 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderFloat("World size", &s.vr_world_scale, 0.5f, 2.f, "%.2f");
     ch |= ImGui::Checkbox("Show the HUD", &s.vr_hud);
+    if (s.vr_hud) {
+        ch |= ImGui::Checkbox("Health and ammunition on the wrists", &s.vr_hud_wrist);
+        help("Turn a wrist towards you to read it, like a watch. The rest of the HUD stays in front of you.");
+        if (s.vr_hud_wrist) {
+            ImGui::SetNextItemWidth(260);
+            ch |= ImGui::SliderInt("Wrist HUD size", &s.vr_wrist_size, 20, 60, "%d cm");
+        }
+    }
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderFloat("HUD distance", &s.vr_hud_distance, 0.7f, 5.f, "%.1f m");
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderFloat("Menu distance", &s.vr_menu_distance, 1.f, 5.f, "%.1f m");
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderFloat("Menu size", &s.vr_menu_size, 1.f, 5.f, "%.1f m");
     ch |= ImGui::Checkbox("Show my view in the window", &s.vr_mirror);
     ImGui::Spacing();
     if (ImGui::Button("Reset VR to defaults")) { s.reset_vr(); ch = true; }

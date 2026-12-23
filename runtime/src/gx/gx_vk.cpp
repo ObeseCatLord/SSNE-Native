@@ -47,6 +47,7 @@ enum class Kind : uint8_t {
     SKY,         // the same, on the far plane: infinitely far away
     GUN_MAIN,    // the first-person weapon (nearest part of the depth range); GUN_OTHER: the second of two
     GUN_OTHER,
+    COCKPIT,     // drawn like a weapon while driving: belongs to the vehicle
     PASS,        // works on the picture as a whole (or draws into a part of it to be copied): the same in every view
     HUD, CROSSHAIR,
     VISOR,       // frames around the screen: the helmet's edge, the sniper scope
@@ -56,8 +57,11 @@ struct Current {
     Buf vtx, idx;
     std::vector<Kind> kind;     // per command
     std::vector<float> flat;    // per command: depth all of it lies at, or -1 (flat_plane_depth)
+    float cabin[4] = {};        // the same of a vehicle's cockpit (Kind::COCKPIT), if there is one
+    float gun[4] = {};          // the same of the first-person weapon
     float depth[4] = {};        // the scene's p4, p5 and viewport z scale, offset: depth -> distance
 } g_cur;
+VkImageView g_hud_view = VK_NULL_HANDLE;
 uint64_t g_frames = 0;          // frames taken over so far: the clock for evicting textures
 
 // ---------------------------------------------------------------- where frames are drawn
@@ -256,7 +260,7 @@ const char* kFxaaFS = SSNE_VK_FS
     "void main() { o = vec4(fxaa(gl_FragCoord.xy * u_p.xy, u_p.xy), 1.0); }\n";
 // A finished picture to where it is shown. The game's colors are display values: an sRGB image gets them linearized.
 const char* kShowFS = SSNE_VK_FS
-    "layout(set=0, binding=0, std430) uniform U { vec4 u_size; vec4 u_rcp; ivec4 u_mode; vec4 u_uv; };  // mode: sRGB target, 0 opaque 1 premultiplied 2 scope, FXAA\n"
+    "layout(set=0, binding=0, std430) uniform U { vec4 u_size; vec4 u_rcp; ivec4 u_mode; vec4 u_uv; };  // mode: sRGB target, 0 opaque 1 premultiplied, FXAA\n"
     SSNE_VK_FXAA
     "vec3 lin(vec3 c) { return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045))); }\n"
     "void main() {\n"
@@ -268,17 +272,78 @@ const char* kShowFS = SSNE_VK_FS
     "    o = u_mode.x != 0 ? vec4(lin(k) * c.a + lin(glow), c.a) : c;\n"
     "    return;\n"
     "  }\n"
-    "  if (u_mode.y == 2) {                              // the scope's lens: a disc with a dark rim and a cross\n"
-    "    vec2 q = f * 2.0 - 1.0; float r = length(q), p = 2.0 / u_size.x;\n"
-    "    c.rgb *= 1.0 - smoothstep(0.86, 0.97, r);\n"
-    "    if (min(abs(q.x), abs(q.y)) < 1.2 * p && r > 0.02) c.rgb *= 0.2;\n"
-    "    float a = 1.0 - smoothstep(1.0 - 2.0 * p, 1.0, r);\n"
-    "    o = vec4((u_mode.x != 0 ? lin(c.rgb) : c.rgb) * a, a);\n"
-    "    return;\n"
-    "  }\n"
     "  o = vec4(u_mode.x != 0 ? lin(c.rgb) : c.rgb, 1.0);\n"
     "}\n";
-// Aim dots: a spot on every surface where the ray from a gun meets it, found from the scene's depth.
+// Models of our own: light baked into the vertices, one sun on top, a little shine and grain.
+#define SSNE_VK_MESH_U \
+    "layout(set=0, binding=0, std430) uniform U { vec4 u_view[2], u_eye[6], u_m[3], u_z, u_sun, u_light; };\n"
+const char* kMeshVS = SSNE_VK_MESH_U
+    "layout(location=0) in vec4 a_pos;\nlayout(location=1) in vec4 a_nrm;\nlayout(location=2) in vec4 a_col;\n"
+    "layout(location=0) out vec3 v_nrm;\nlayout(location=1) out vec3 v_to;\nlayout(location=2) out vec4 v_col;\nlayout(location=3) out vec4 v_at;\n"
+    "void main() {\n"
+    "  vec4 q = vec4(a_pos.xyz * 4.0, 1.0), w = vec4(dot(u_m[0], q), dot(u_m[1], q), dot(u_m[2], q), 1.0);\n"
+    "  v_nrm = vec3(dot(u_m[0].xyz, a_nrm.xyz), dot(u_m[1].xyz, a_nrm.xyz), dot(u_m[2].xyz, a_nrm.xyz));\n"
+    "  int e = gl_ViewIndex * 3; vec4 v = u_view[gl_ViewIndex];\n"
+    "  vec3 p = vec3(dot(u_eye[e], w), dot(u_eye[e + 1], w), dot(u_eye[e + 2], w));\n"
+    "  v_to = -(u_eye[e].xyz * p.x + u_eye[e + 1].xyz * p.y + u_eye[e + 2].xyz * p.z);  // to the eye, tracking\n"
+    "  v_col = a_col; v_at = vec4(q.xyz, a_nrm.w);\n"
+    "  gl_Position = vec4((2.0 * p.x + (v.y + v.x) * p.z) / (v.y - v.x), -(2.0 * p.y + (v.z + v.w) * p.z) / (v.z - v.w), u_z.x * p.z + u_z.y - p.z, -p.z);\n"
+    "}\n";
+const char* kMeshFS = SSNE_VK_MESH_U
+    "layout(location=0) in vec3 v_nrm;\nlayout(location=1) in vec3 v_to;\nlayout(location=2) in vec4 v_col;\nlayout(location=3) in vec4 v_at;\n"
+    "layout(location=0) out vec4 o;\n"
+    "float h(vec3 p) { return fract(sin(dot(p, vec3(12.99, 78.23, 37.72))) * 43758.5); }\n"
+    "float noise(vec3 p) {\n"
+    "  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(mix(h(i), h(i + vec3(1, 0, 0)), f.x), mix(h(i + vec3(0, 1, 0)), h(i + vec3(1, 1, 0)), f.x), f.y),\n"
+    "             mix(mix(h(i + vec3(0, 0, 1)), h(i + vec3(1, 0, 1)), f.x), mix(h(i + vec3(0, 1, 1)), h(i + vec3(1, 1, 1)), f.x), f.y), f.z);\n"
+    "}\n"
+    "void main() {\n"
+    "  vec3 c = pow(v_col.rgb, vec3(2.2)), v = normalize(v_to), n = normalize(v_nrm);\n"
+    "  float lit = v_col.a * 1.5, gloss = v_at.w;\n"
+    "  if (gloss < 0.0) c *= -1.4 * gloss;                    // lamps, dials\n"
+    "  else {\n"
+    "    if (dot(n, v) < 0.0) n = -n;\n"
+    "    float s = dot(n, u_sun.xyz) * 0.5 + 0.5;\n"
+    "    c *= 0.88 + 0.16 * noise(v_at.xyz * 9.0) + 0.08 * noise(v_at.xyz * 55.0);\n"
+    "    c *= 0.5 + 0.18 * n.y + 0.55 * s * s;\n"
+    "    float k = pow(max(dot(n, normalize(v + u_sun.xyz)), 0.0), mix(6.0, 80.0, gloss));\n"
+    "    c += vec3(0.30 * k + 0.10 * pow(1.0 - max(dot(n, v), 0.0), 4.0)) * gloss * gloss;\n"
+    "    c *= lit * u_light.rgb;\n"
+    "  }\n"
+    "  o = vec4(pow(min(c, vec3(1.0)), vec3(1.0 / 2.2)), 1.0);\n"
+    "}\n";
+// The scope's eyepiece: glass on the gun, showing the scope's picture along each eye's line of sight, black past its edge.
+#define SSNE_VK_LENS_U \
+    "layout(set=0, binding=0, std430) uniform U { vec4 u_view[2], u_eye[6], u_center, u_right, u_up, u_z; };  // u_z: p4, p5, edge, bold\n"
+const char* kLensVS = SSNE_VK_LENS_U
+    "layout(location=0) out vec2 v_q;\nlayout(location=1) out vec3 v_ray;\n"
+    "void main() {\n"
+    "  const vec2 k[6] = vec2[6](vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(-1, 1), vec2(1, -1), vec2(1, 1));\n"
+    "  vec2 q = k[gl_VertexIndex];\n"
+    "  vec4 w = vec4(u_center.xyz + u_right.xyz * q.x + u_up.xyz * q.y, 1.0);\n"
+    "  int e = gl_ViewIndex * 3; vec4 v = u_view[gl_ViewIndex];\n"
+    "  vec3 p = vec3(dot(u_eye[e], w), dot(u_eye[e + 1], w), dot(u_eye[e + 2], w));\n"
+    "  vec3 ray = u_eye[e].xyz * p.x + u_eye[e + 1].xyz * p.y + u_eye[e + 2].xyz * p.z, r = normalize(u_right.xyz), u = normalize(u_up.xyz);\n"
+    "  v_q = q; v_ray = vec3(dot(ray, r), dot(ray, u), dot(ray, cross(u, r)));  // to the right, up, ahead along the barrel\n"
+    "  gl_Position = vec4((2.0 * p.x + (v.y + v.x) * p.z) / (v.y - v.x), -(2.0 * p.y + (v.z + v.w) * p.z) / (v.z - v.w), u_z.x * p.z + u_z.y - p.z, -p.z);\n"
+    "}\n";
+const char* kLensFS = SSNE_VK_FS SSNE_VK_LENS_U
+    "layout(location=0) in vec2 v_q;\nlayout(location=1) in vec3 v_ray;\n"
+    "void main() {\n"
+    "  float rim = length(v_q);\n"
+    "  if (rim > 1.0) discard;\n"
+    "  vec2 t = v_ray.xy / max(v_ray.z, 1e-6), s = t / u_z.z, a = abs(t);\n"
+    "  float px = max(fwidth(t.x), fwidth(t.y)), w = max(u_z.w != 0.0 ? 0.0022 : 0.0014, 0.7 * px), n = min(a.x, a.y), far = max(a.x, a.y);\n"
+    "  vec3 c = textureLod(u_tex[0], vec3(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5, 0.0), 0.0).rgb;\n"
+    "  if (far > 0.1) w *= 3.0;                           // the cross: thick posts, thin lines, a red point in the middle\n"
+    "  c *= 1.0 - 0.95 * (1.0 - smoothstep(w - 0.5 * px, w + 0.5 * px, n));\n"
+    "  float dot_ = max(0.0035, 1.2 * px);\n"
+    "  c = mix(vec3(1.0, 0.12, 0.08), c, smoothstep(dot_ - 0.5 * px, dot_ + 0.5 * px, length(t)));\n"
+    "  c *= (1.0 - smoothstep(0.82, 1.0, length(s))) * (1.0 - smoothstep(0.86, 0.98, rim));\n"
+    "  o = vec4(v_ray.z > 0.0 ? c : vec3(0.0), 1.0);\n"
+    "}\n";
+// Aim lasers: a thin beam from each gun, hidden behind whatever is nearer, and a spot on the surface at its end.
 #define SSNE_VK_LASER(TEX, FETCH) \
     "layout(set=1, binding=0) uniform " TEX " u_tex[8];\nlayout(location=0) out vec4 o;\n" \
     "layout(set=0, binding=0, std430) uniform U { vec4 u_view[2], u_z, u_size, u_pos[4], u_dir[4], u_color; };\n" \
@@ -288,15 +353,23 @@ const char* kShowFS = SSNE_VK_FS
     "  if (n < -1.001) discard;                               // the gun's part of the depth range\n" \
     "  float z = n >= -1e-7 ? -4000.0 : max(-u_z.y / (u_z.x + n), -4000.0);  // n * -z = p4 * z + p5\n" \
     "  vec2 uv = gl_FragCoord.xy / u_size.xy; vec4 v = u_view[gl_ViewIndex];\n" \
-    "  vec3 p = vec3(mix(v.x, v.y, uv.x), mix(v.z, v.w, uv.y), -1.0) * -z;\n" \
-    "  float a = 0.0;\n" \
+    "  vec3 ray = vec3(mix(v.x, v.y, uv.x), mix(v.z, v.w, uv.y), -1.0), p = ray * -z;\n" \
+    "  float far = length(p), pixel = (v.y - v.x) / u_size.x, a = 0.0;\n" \
+    "  ray = normalize(ray);\n" \
     "  for (int i = 0; i < 2; i++) {\n" \
-    "    vec4 s = u_pos[gl_ViewIndex * 2 + i]; vec3 dir = u_dir[gl_ViewIndex * 2 + i].xyz;\n" \
+    "    vec4 s = u_pos[gl_ViewIndex * 2 + i], q = u_dir[gl_ViewIndex * 2 + i];\n" \
     "    if (s.w == 0.0) continue;\n" \
-    "    vec3 k = p - s.xyz; float t = dot(k, dir);\n" \
-    "    if (t <= 0.0) continue;\n" \
-    "    float r = length(k - dir * t) / (u_size.z * max(length(p), 0.5));\n" \
-    "    a = max(a, max(1.0 - smoothstep(0.55, 1.0, r), 0.3 * (1.0 - smoothstep(0.8, 2.2, r))));\n" \
+    "    // the closest points of the line of sight (ray * t) and the beam (s + q * b)\n" \
+    "    float c = dot(ray, q.xyz), e = dot(ray, s.xyz), g = dot(q.xyz, s.xyz);\n" \
+    "    float b = clamp((c * e - g) / max(1.0 - c * c, 1e-6), 0.0, q.w), t = max(e + c * b, 0.0);\n" \
+    "    if (t < far + 0.02) {\n" \
+    "      float r = max(u_size.w, pixel * t);\n" \
+    "      a = max(a, 0.8 * (1.0 - smoothstep(0.4, 1.3, length(ray * t - s.xyz - q.xyz * b) / r)));\n" \
+    "    }\n" \
+    "    if (s.w > 1.5) {\n" \
+    "      float r = length(p - s.xyz - q.xyz * q.w) / (u_size.z * max(far, 0.5));\n" \
+    "      a = max(a, max(1.0 - smoothstep(0.55, 1.0, r), 0.3 * (1.0 - smoothstep(0.8, 2.2, r))));\n" \
+    "    }\n" \
     "  }\n" \
     "  if (a <= 0.0) discard;\n" \
     "  o = vec4(u_color.rgb, u_color.a * a);\n" \
@@ -320,7 +393,11 @@ const char* kQuadFS = SSNE_VK_FS
     "layout(location=0) in vec2 v_uv;\nlayout(location=1) in vec2 v_q;\n"
     "void main() {\n"
     "  vec4 c = u_color;\n"
-    "  if (u_shape.z != 0.0) c *= texture(u_tex[0], vec3(v_uv, 0.0));\n"
+    "  if (u_shape.z != 0.0) {\n"
+    "    vec4 k = texture(u_tex[0], vec3(v_uv, 0.0));\n"
+    "    if (u_shape.w != 0.0) k.rgb = k.a > 0.004 ? min(k.rgb / k.a, vec3(1.0)) : vec3(0.0);\n"
+    "    c *= k;\n"
+    "  }\n"
     "  if (u_shape.x > 0.0) {\n"
     "    float r = length(v_q), e = fwidth(r);\n"
     "    c.a *= 1.0 - smoothstep(1.0 - e, 1.0, r);\n"
@@ -345,6 +422,70 @@ void fixed_draw(VkPipeline p, const void* u, size_t un, VkImageView tex, VkSampl
     const float vp[6] = {float(area.offset.x), float(area.offset.y), float(area.extent.width), float(area.extent.height), 0, 1};
     set_dynamic(vp, area, 0, false, false, VK_COMPARE_OP_ALWAYS);
     vkCmdDraw(g_cmd, uint32_t(count), 1, 0, 0);
+}
+
+Buf g_mesh_vtx, g_mesh_idx;
+void draw_meshes(Target& t, const VkrEyes& e) {
+    if (!e.nmeshes || !g_mesh_vtx.buf || !g_mesh_idx.buf) return;
+    begin_pass(t);
+    FixedKey k;
+    k.stereo = 1; k.samples = t.msaa; k.depth = 1; k.rate = t.use_rate; k.mesh = 1; k.mask = 7;
+    VkPipeline p = fixed_pipeline(k, kMeshVS, kMeshFS);
+    if (!p) return;
+    vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(g_cmd, 0, 1, &g_mesh_vtx.buf, &zero);
+    vkCmdBindIndexBuffer(g_cmd, g_mesh_idx.buf, 0, VK_INDEX_TYPE_UINT32);
+    VkImageView view[8];
+    VkSampler smp[8];
+    for (int i = 0; i < 8; i++) { view[i] = g_white.view; smp[i] = sampler_for(0, false, 0, 0); }
+    // The depth range of the game's own cockpit; without one, the very front of it (4 cm to 25 m).
+    const bool own = g_cur.cabin[2] != 0;
+    const float n = .05f, f = 30, z[2] = {own ? g_cur.cabin[0] : -n / (f - n), own ? g_cur.cabin[1] : -f * n / (f - n)};
+    const float d0 = own ? std::clamp((g_cur.cabin[3] - g_cur.cabin[2]) / 16777216.f, 0.f, 1.f) : 0.f;
+    const float d1 = own ? std::clamp(g_cur.cabin[3] / 16777216.f, 0.f, 1.f) : .02f;
+    const float vp[6] = {0, 0, float(e.w), float(e.h), d0, d1};
+    set_dynamic(vp, {{0, 0}, {uint32_t(e.w), uint32_t(e.h)}}, 0, true, true, VK_COMPARE_OP_LESS_OR_EQUAL);
+    for (int i = 0; i < e.nmeshes; i++) {
+        const VkrMesh& m = e.meshes[i];
+        struct { float view[2][4], eye[6][4], m[3][4], z[4], sun[4], light[4]; } u{};
+        memcpy(u.view, e.tan, sizeof(u.view)); memcpy(u.eye, e.eye, sizeof(u.eye)); memcpy(u.m, m.place, sizeof(u.m));
+        u.z[0] = z[0]; u.z[1] = z[1];
+        memcpy(u.sun, e.sun, 12); memcpy(u.light, m.light, 12);
+        uniform(0, &u, sizeof(u));
+        bind_uniforms();
+        if (!i) bind_textures(view, smp);
+        vkCmdDrawIndexed(g_cmd, m.count, 1, m.first, 0, 0);
+    }
+    g_bound = VK_NULL_HANDLE;
+    end_pass();
+}
+
+VkImageView g_scope_view = VK_NULL_HANDLE;  // the scope's picture in this frame
+void draw_lens(Target& t, const VkrEyes& e) {
+    if (!e.lens.on || !g_scope_view || g_cur.gun[2] == 0) return;
+    begin_pass(t);
+    FixedKey k;
+    k.stereo = 1; k.samples = t.msaa; k.depth = 1; k.rate = t.use_rate; k.mask = 7;
+    VkPipeline p = fixed_pipeline(k, kLensVS, kLensFS);
+    if (!p) return;
+    vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    VkImageView view[8];
+    VkSampler smp[8];
+    for (int i = 0; i < 8; i++) { view[i] = g_scope_view; smp[i] = sampler_for(4, true, 0, 0); }
+    struct { float view[2][4], eye[6][4], center[4], right[4], up[4], z[4]; } u{};
+    memcpy(u.view, e.tan, sizeof(u.view)); memcpy(u.eye, e.eye, sizeof(u.eye));
+    memcpy(u.center, e.lens.center, 12); memcpy(u.right, e.lens.right, 12); memcpy(u.up, e.lens.up, 12);
+    u.z[0] = g_cur.gun[0]; u.z[1] = g_cur.gun[1]; u.z[2] = e.lens.edge; u.z[3] = e.lens.bold;
+    uniform(0, &u, sizeof(u));
+    bind_uniforms();
+    bind_textures(view, smp);
+    const float d0 = std::clamp((g_cur.gun[3] - g_cur.gun[2]) / 16777216.f, 0.f, 1.f), d1 = std::clamp(g_cur.gun[3] / 16777216.f, 0.f, 1.f);
+    const float vp[6] = {0, 0, float(e.w), float(e.h), d0, d1};
+    set_dynamic(vp, {{0, 0}, {uint32_t(e.w), uint32_t(e.h)}}, 0, true, true, VK_COMPARE_OP_LESS_OR_EQUAL);
+    vkCmdDraw(g_cmd, 6, 1, 0, 0);
+    g_bound = VK_NULL_HANDLE;
+    end_pass();
 }
 
 struct Dst { VkImageView view; VkFormat fmt; };
@@ -397,6 +538,7 @@ bool setup_target(Target& t, double sx, double sy, float wide, int rows, int lay
     msaa = std::min(msaa, g_msaa_max);
     if (t.color && t.sx == sx && t.sy == sy && t.wide == wide && t.layers == layers && t.msaa == msaa && t.rows == rows) return false;
     end_pass();
+    if (&t == &g_hud) g_hud_view = VK_NULL_HANDLE;
     drop_target(t);
     t.sx = sx; t.sy = sy; t.wide = wide; t.layers = layers; t.msaa = msaa; t.rows = rows;
     const int w = t.SX(EFB_W), h = t.SY(rows);
@@ -794,6 +936,7 @@ void classify(Current& cur) {
     cmds.reserve(f.cmds.size() + 4);
     cur.kind.clear();
     bool scene = false;
+    memset(cur.cabin, 0, sizeof(cur.cabin));
     auto clip = [&](const GpuCmd& c, uint32_t v, float p[4]) { memcpy(p, f.vtx.data() + c.vtx_off + size_t(v) * c.stride, 16); };
     for (GpuCmd& c : f.cmds) {
         Kind k = Kind::PASS;
@@ -818,8 +961,10 @@ void classify(Current& cur) {
                 else if (x1 - x0 < 0.4f && y1 - y0 < 0.4f && std::fabs(x0 + x1) < 0.04f && std::fabs(y0 + y1) < 0.06f) k = Kind::CROSSHAIR;
                 else k = Kind::HUD;
             } else if (!st.ortho && whole && st.vp[5] < 8388608.f) {
-                k = Kind::GUN_MAIN;
-                if (f.vr.dual && c.idx_count >= 3) {  // both guns can share a draw: the second one is on the left
+                k = f.vr.vehicle ? Kind::COCKPIT : Kind::GUN_MAIN;
+                if (k == Kind::COCKPIT && cur.cabin[2] == 0) { cur.cabin[0] = st.proj[4]; cur.cabin[1] = st.proj[5]; cur.cabin[2] = st.vp[2]; cur.cabin[3] = st.vp[5]; }
+                if (k == Kind::GUN_MAIN && cur.gun[2] == 0) { cur.gun[0] = st.proj[4]; cur.gun[1] = st.proj[5]; cur.gun[2] = st.vp[2]; cur.gun[3] = st.vp[5]; }
+                if (k == Kind::GUN_MAIN && f.vr.dual && c.idx_count >= 3) {  // both guns can share a draw: the second one is on the left
                     uint32_t* ix = f.idx.data() + c.idx_first;
                     std::vector<uint32_t> left, right;
                     for (uint32_t i = 0; i + 2 < c.idx_count; i += 3) {
@@ -878,7 +1023,7 @@ void draw_view(Target& t, const ViewDraw& v) {
         if (c.type == GpuCmd::CLEAR) { run_clear(t, c); continue; }
         if (c.type == GpuCmd::COPY_TEX) { run_copy_tex(t, c); continue; }
         switch (g_cur.kind[i]) {
-        case Kind::WORLD: run_draw(t, i, &v.world, false); break;
+        case Kind::WORLD: case Kind::COCKPIT: run_draw(t, i, &v.world, false); break;
         case Kind::SKY: run_draw(t, i, &v.sky, false); break;
         case Kind::GUN_MAIN: case Kind::GUN_OTHER:
             if (v.weapon) run_draw(t, i, &v.gun[g_cur.kind[i] == Kind::GUN_MAIN ? v.main_hand : 1 - v.main_hand], false);
@@ -966,11 +1111,12 @@ bool vkr_init(const VkrInit& init, std::string& err) {
 }
 
 void vkr_shutdown() {
-    g_eyes_view = VK_NULL_HANDLE;
+    g_eyes_view = g_hud_view = VK_NULL_HANDLE;
     if (!g_ready) return;
     vkDeviceWaitIdle(g_ctx.device);
     shaders_shutdown();
     for (Target* t : {&g_flat, &g_eyes, &g_hud, &g_scope}) { drop_target(*t); *t = Target{}; }
+    g_scope_view = VK_NULL_HANDLE;
     for (auto& [k, t] : g_textures) destroy(t.first);
     g_textures.clear();
     for (Img* i : {&g_white, &g_out, &g_fill, &g_fill_src}) destroy(*i);
@@ -979,6 +1125,7 @@ void vkr_shutdown() {
     for (auto& [k, s] : g_samplers) vkDestroySampler(g_ctx.device, s, nullptr);
     g_samplers.clear();
     destroy(g_cur.vtx); destroy(g_cur.idx);
+    destroy(g_mesh_vtx); destroy(g_mesh_idx);
     g_cur = Current{};
     core_shutdown();
     g_ready = false;
@@ -1092,7 +1239,9 @@ void vkr_draw_eyes(const VkrEyes& e) {
     v.main_hand = e.main_hand;
     bind_frame();
     draw_view(t, v);
-    // over the scene: aim dots, then the weapon wheel
+    draw_meshes(t, e);
+    draw_lens(t, e);
+    // over the scene: aim lasers, then the weapon wheel and the like
     auto to_eye = [&](int k, const float p[3], float w, float o[4]) {
         for (int r = 0; r < 3; r++) o[r] = e.eye[k][r * 4] * p[0] + e.eye[k][r * 4 + 1] * p[1] + e.eye[k][r * 4 + 2] * p[2] + e.eye[k][r * 4 + 3] * w;
     };
@@ -1108,13 +1257,14 @@ void vkr_draw_eyes(const VkrEyes& e) {
             struct { float view[2][4], z[4], size[4], pos[4][4], dir[4][4], color[4]; } u{};
             memcpy(u.view, e.tan, sizeof(u.view));
             memcpy(u.z, g_cur.depth, 16);
-            u.size[0] = float(e.w); u.size[1] = float(e.h); u.size[2] = e.laser_size;
+            u.size[0] = float(e.w); u.size[1] = float(e.h); u.size[2] = e.laser_size; u.size[3] = e.laser_width;
             memcpy(u.color, e.laser_color, 16);
             for (int eye = 0; eye < 2; eye++)
                 for (int i = 0; i < 2; i++) {
                     to_eye(eye, e.laser[i].pos, 1, u.pos[eye * 2 + i]);
                     to_eye(eye, e.laser[i].dir, 0, u.dir[eye * 2 + i]);
-                    u.pos[eye * 2 + i][3] = e.laser[i].on;
+                    u.pos[eye * 2 + i][3] = !e.laser[i].on ? 0.f : e.laser[i].hit ? 2.f : 1.f;
+                    u.dir[eye * 2 + i][3] = e.laser[i].length;
                 }
             fixed_draw(fixed_pipeline(k, kFullVS, t.msaa > 1 ? kLaserMsFS : kLaserFS), &u, sizeof(u), t.depth.view, VK_NULL_HANDLE, all);
         }
@@ -1125,7 +1275,7 @@ void vkr_draw_eyes(const VkrEyes& e) {
             memcpy(u.eye, e.eye, sizeof(u.eye));
             memcpy(u.center, q.center, 12); memcpy(u.right, q.right, 12); memcpy(u.up, q.up, 12);
             memcpy(u.uv, q.uv, 16); memcpy(u.color, q.color, 16);
-            u.shape[0] = q.round; u.shape[1] = q.arc; u.shape[2] = q.tex ? 1.f : 0.f;
+            u.shape[0] = q.round; u.shape[1] = q.arc; u.shape[2] = q.tex ? 1.f : 0.f; u.shape[3] = q.premultiplied;
             fixed_draw(fixed_pipeline(k, kQuadVS, kQuadFS), &u, sizeof(u), q.tex, sampler_for(4, true, 0, 0), all, 6);
         }
     }
@@ -1156,7 +1306,68 @@ void vkr_draw_panel(const VkrPanel& p) {
         }
     }
     Img& src = readable_color(t, rect(0, 0, p.w, p.h));
-    show(src, p.dst_view, p.dst_format, p.w, p.h, false, p.scope ? 2 : 1);
+    if (p.dst_view) show(src, p.dst_view, p.dst_format, p.w, p.h, false, p.scope ? 0 : 1);
+    if (p.scope) { g_scope_view = src.view; return; }
+    g_hud_view = src.view;
+    for (const float* k : {p.skip[0], p.skip[1]}) {
+        const float none[4] = {};
+        const int x0 = int(k[0] * float(p.w)), y0 = int(k[1] * float(p.h)), x1 = int(k[2] * float(p.w)), y1 = int(k[3] * float(p.h));
+        if (x1 > x0 && y1 > y0) fixed_pass(kColorFS, {{p.dst_view, p.dst_format}}, rect(x0, y0, x1 - x0, y1 - y0), false, true, none, 16, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    }
+}
+VkImageView vkr_hud_view() { return g_hud_view; }
+
+bool vkr_has_crosshair() {
+    return g_cur.f && std::find(g_cur.kind.begin(), g_cur.kind.end(), Kind::CROSSHAIR) != g_cur.kind.end();
+}
+
+float vkr_trace(const float pos[3], const float dir[3], float max) {
+    if (!g_cur.f) return max;
+    const GpuFrame& f = *g_cur.f;
+    static std::vector<float> at;  // per vertex: position across the ray (2) and along it
+    for (size_t n = 0; n < f.cmds.size(); n++) {
+        const GpuCmd& c = f.cmds[n];
+        if (c.type != GpuCmd::DRAW || g_cur.kind[n] != Kind::WORLD) continue;
+        const GpuState& st = f.states[c.state];
+        const float* p = st.proj;
+        if (!st.cfg.z_enable || !st.cfg.z_update || p[0] == 0 || p[2] == 0) continue;  // (see-through: glass, smoke, light)
+        // Vertices are in clip space: back to view space (x = (cx - p1 z) / p0, y = (cy - p3 z) / p2, z = -w), then
+        // into axes across and along the ray.
+        const float ux = std::fabs(dir[1]) < .9f ? -dir[2] : 0, uy = std::fabs(dir[1]) < .9f ? 0 : dir[2], uz = std::fabs(dir[1]) < .9f ? dir[0] : -dir[1];
+        const float ul = 1 / std::sqrt(ux * ux + uy * uy + uz * uz), u[3] = {ux * ul, uy * ul, uz * ul};
+        const float v[3] = {dir[1] * u[2] - dir[2] * u[1], dir[2] * u[0] - dir[0] * u[2], dir[0] * u[1] - dir[1] * u[0]};
+        float m[3][4];
+        for (int k = 0; k < 3; k++) {
+            const float* a = k == 0 ? u : k == 1 ? v : dir;
+            m[k][0] = a[0] / p[0]; m[k][1] = a[1] / p[2];
+            m[k][2] = a[0] * p[1] / p[0] + a[1] * p[3] / p[2] - a[2];
+            m[k][3] = -(a[0] * pos[0] + a[1] * pos[1] + a[2] * pos[2]);
+        }
+        at.resize(size_t(c.vcount) * 3);
+        const uint8_t* src = f.vtx.data() + c.vtx_off;
+        float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+        for (uint32_t i = 0; i < c.vcount; i++, src += c.stride) {
+            float q[4];
+            memcpy(q, src, 16);
+            float* o = &at[size_t(i) * 3];
+            for (int k = 0; k < 3; k++) o[k] = m[k][0] * q[0] + m[k][1] * q[1] + m[k][2] * q[3] + m[k][3];
+            x0 = std::min(x0, o[0]); x1 = std::max(x1, o[0]); y0 = std::min(y0, o[1]); y1 = std::max(y1, o[1]);
+            z0 = std::min(z0, o[2]); z1 = std::max(z1, o[2]);
+        }
+        if (x0 > 0 || x1 < 0 || y0 > 0 || y1 < 0 || z0 > max || z1 < 0) continue;
+        for (uint32_t i = 0; i + 2 < c.idx_count; i += 3) {
+            const uint32_t* ix = &f.idx[c.idx_first + i];
+            if (ix[0] >= c.vcount || ix[1] >= c.vcount || ix[2] >= c.vcount) continue;
+            const float *a = &at[size_t(ix[0]) * 3], *b = &at[size_t(ix[1]) * 3], *d = &at[size_t(ix[2]) * 3];
+            const float wa = b[0] * d[1] - b[1] * d[0], wb = d[0] * a[1] - d[1] * a[0], wd = a[0] * b[1] - a[1] * b[0];
+            if (!((wa >= 0 && wb >= 0 && wd >= 0) || (wa <= 0 && wb <= 0 && wd <= 0))) continue;
+            const float sum = wa + wb + wd;
+            if (sum == 0) continue;
+            const float t = (wa * a[2] + wb * b[2] + wd * d[2]) / sum;
+            if (t > .02f && t < max) max = t;
+        }
+    }
+    return max;
 }
 
 void vkr_blit(const VkrBlit& b) {
@@ -1194,6 +1405,16 @@ VkImageView vkr_hud_icons() {
         if (it != g_textures.end()) return it->second.first.view;
     }
     return VK_NULL_HANDLE;
+}
+
+void vkr_set_meshes(const void* vertices, size_t bytes, const uint32_t* indices, size_t count) {
+    destroy(g_mesh_vtx); destroy(g_mesh_idx);
+    if (!create_buffer(g_mesh_vtx, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) || !create_buffer(g_mesh_idx, count * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+        destroy(g_mesh_vtx); destroy(g_mesh_idx);
+        return;
+    }
+    memcpy(g_mesh_vtx.mem.map, vertices, bytes);
+    memcpy(g_mesh_idx.mem.map, indices, count * 4);
 }
 
 VkImageView vkr_texture(int w, int h, const void* rgba) {

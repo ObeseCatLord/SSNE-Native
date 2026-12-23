@@ -33,7 +33,7 @@ struct FixedKey {
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
     uint32_t mask = 15;
     int32_t targets = 1, samples = 1;
-    uint32_t depth = 0, stereo = 0, blend = 0, rate = 0;   // depth, rate: attachments of the pass it is used in
+    uint32_t depth = 0, stereo = 0, blend = 0, rate = 0, mesh = 0;   // mesh: 16-byte vertices (VkrMesh); depth, rate: attachments of the pass it is used in
 };
 VkPipeline fixed_pipeline(const FixedKey& k, const char* vs, const char* fs);
 

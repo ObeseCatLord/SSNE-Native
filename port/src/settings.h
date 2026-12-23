@@ -104,6 +104,7 @@ struct Settings {
     bool vr = false;                 // look for a headset at start
     int vr_resolution = 100;         // per eye, percent of what the headset asks for
     int vr_msaa = 4;                 // 1, 2, 4, 8
+    int vr_foveation_size = 100;     // percent: how large the sharp area is
     int vr_foveation = 1;            // coarser shading away from the gaze: 0 off, 1 with eye tracking, 2 always
     int vr_low_spec = -1;            // cheaper picture, for running on the headset itself: 0 off, 1 on, -1 automatic (ARM)
     int vr_rate = 0;                 // display refresh rate, 0 = the headset's choice (72 with vr_low_spec)
@@ -115,12 +116,21 @@ struct Settings {
     int vr_turn_speed = 150;         // degrees per second (smooth turning)
     float vr_world_scale = 1.0f;     // above 1: the world looks larger
     int vr_gun_pitch = 0;            // degrees the weapons tilt up in the hand
-    bool vr_laser = true;            // dot where the weapon points
+    bool vr_laser = true;            // a laser from each weapon shows where it points
+    int vr_laser_length = 100;       // metres
+    bool vr_ammo_screens = true;     // a readout on each gun
+    bool vr_cockpit = true;          // vehicles: in the driver's seat, with controls to grab
+    bool vr_scope_live = true;       // the sniper scope's picture is always on, not only at the eye
+    float vr_gun_offset[12][5] = {}; // per weapon (0-11): cm right, up, back; degrees up, right
     float vr_scope_zoom = 5.0f;      // sniper rifle
     bool vr_hud = true;
+    bool vr_hud_wrist = true;        // health and ammunition on the wrists, the rest in front of the head
+    int vr_wrist_size = 31;          // cm the whole HUD would span there
     float vr_hud_distance = 1.5f;    // metres
     float vr_menu_distance = 2.2f;   // metres
-    float vr_haptics = 1.0f;         // 0..1
+    float vr_menu_size = 2.2f;       // metres wide
+    float vr_haptics = 1.0f;         // 0..1, shots
+    float vr_haptics_hit = 1.0f;     // when hurt
     bool vr_mirror = true;           // show the left eye in the window
     // General
     bool pause_in_menu = true;

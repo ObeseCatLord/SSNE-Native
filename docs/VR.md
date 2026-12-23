@@ -31,9 +31,22 @@ load and the VR options. In the options, point and pull the trigger; the sticks 
 | Vive | other trigger | right menu | press a trackpad | left menu |
 | Windows Mixed Reality | other trigger | left menu | press a trackpad | right menu |
 
-Hold the sniper rifle to your eye to look through its scope; the zoom button changes the magnification.
+Guns have an aim laser that ends where the shot lands, and a readout with the ammunition left. Health and ammunition are on
+the wrists: hold an arm across your chest to read them. The sniper rifle's
+scope shows a live, magnified picture on its glass: bring it to your eye to look through it, the red point is where the shot
+goes. The zoom button switches between normal, double and half magnification. If a gun does not sit right in your hand, move it under "Position of each weapon".
 
-In vehicles the camera follows the vehicle and you look around freely.
+### Vehicles
+
+You sit in the driver's seat, in a cabin with working controls. Hold a grip near one to take it; let go and it springs back.
+
+| Vehicle | Controls |
+|---|---|
+| Jeep | Steering wheel, with one or both hands. Left stick: gas and brake. The speedometer and the health dial work. |
+| Submarine | Control stick: push to dive, pull to climb, lean or twist to turn. Throttle at the left: stays where you leave it. |
+
+The thumbsticks drive too, and the triggers fire. Both sticks pressed puts your head back at the seat. "Sit in the driver's
+seat of vehicles" turns the cabins off and brings the game's outside camera back.
 
 "Pause in the background" (F12 settings, on by default) also pauses the game while the headset is off or its system menu
 is open.
@@ -51,7 +64,9 @@ is open.
 | File | |
 |---|---|
 | `port/src/xr.cpp` | OpenXR: runtime, session, swapchains, controller bindings |
-| `port/src/vr.cpp` | Player tracking, input, weapon wheel, HUD, menus, scope |
+| `port/src/vr.cpp` | Player tracking, input, weapon wheel, driving, HUD, menus, scope |
+| `port/src/cabin.cpp` | The cabins and gloves (`port/models/cabins.bin`, built into the program) |
+| `tools/blender/vehicle_cabins.py` | Models them and bakes their light: `blender -b --factory-startup -P tools/blender/vehicle_cabins.py -- port/models/cabins.bin` |
 | `port/src/video.cpp` | One interface over the OpenGL and Vulkan renderers |
 | `runtime/src/gx/gx_vk*.cpp` | Vulkan renderer |
 | `runtime/src/hle.cpp` | Game hooks: aim, look, walking, shots |

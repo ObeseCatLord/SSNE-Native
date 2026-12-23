@@ -1,3 +1,4 @@
+#include "cabin.h"
 #include "video.h"
 
 #include <SDL_opengl.h>
@@ -190,6 +191,7 @@ void stop() {
     g_surface = VK_NULL_HANDLE;
     g_canvas = {};
     g_vk = false;
+    port::cabin::forget();
     ssne::vkr_shutdown();
 }
 

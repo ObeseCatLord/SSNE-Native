@@ -160,6 +160,9 @@ void Settings::reset_vr() {
     vr_left_handed = d.vr_left_handed; vr_swap_sticks = d.vr_swap_sticks; vr_move_dir = d.vr_move_dir;
     vr_snap_turn = d.vr_snap_turn; vr_snap_angle = d.vr_snap_angle; vr_turn_speed = d.vr_turn_speed;
     vr_world_scale = d.vr_world_scale; vr_gun_pitch = d.vr_gun_pitch; vr_laser = d.vr_laser; vr_scope_zoom = d.vr_scope_zoom;
+    vr_laser_length = d.vr_laser_length; vr_ammo_screens = d.vr_ammo_screens; vr_cockpit = d.vr_cockpit; vr_scope_live = d.vr_scope_live;
+    memcpy(vr_gun_offset, d.vr_gun_offset, sizeof(vr_gun_offset));
+    vr_hud_wrist = d.vr_hud_wrist; vr_wrist_size = d.vr_wrist_size; vr_menu_size = d.vr_menu_size; vr_haptics_hit = d.vr_haptics_hit; vr_foveation_size = d.vr_foveation_size;
     vr_hud = d.vr_hud; vr_hud_distance = d.vr_hud_distance; vr_menu_distance = d.vr_menu_distance; vr_haptics = d.vr_haptics; vr_mirror = d.vr_mirror;
     vr = on;
 }
@@ -359,6 +362,21 @@ bool load_settings(Settings& s, const std::string& path) {
     get("vr_world_scale", s.vr_world_scale);
     get("vr_gun_pitch", s.vr_gun_pitch);
     get("vr_laser", s.vr_laser);
+    get("vr_laser_length", s.vr_laser_length);
+    get("vr_ammo_screens", s.vr_ammo_screens);
+    get("vr_cockpit", s.vr_cockpit);
+    get("vr_scope_live", s.vr_scope_live);
+    get("vr_hud_wrist", s.vr_hud_wrist);
+    get("vr_wrist_size", s.vr_wrist_size);
+    get("vr_menu_size", s.vr_menu_size);
+    get("vr_haptics_hit", s.vr_haptics_hit);
+    get("vr_foveation_size", s.vr_foveation_size);
+    for (int i = 0; i < 12; i++) {
+        auto it = kv.find("vr_gun_offset_" + std::to_string(i));
+        if (it == kv.end()) continue;
+        std::istringstream in(it->second);
+        for (int k = 0; k < 5 && in >> s.vr_gun_offset[i][k]; k++) s.vr_gun_offset[i][k] = std::clamp(s.vr_gun_offset[i][k], -30.f, 30.f);
+    }
     get("vr_scope_zoom", s.vr_scope_zoom);
     get("vr_hud", s.vr_hud);
     get("vr_hud_distance", s.vr_hud_distance);
@@ -494,6 +512,11 @@ bool load_settings(Settings& s, const std::string& path) {
     s.vr_hud_distance = std::clamp(s.vr_hud_distance, 0.7f, 5.f);
     s.vr_menu_distance = std::clamp(s.vr_menu_distance, 1.f, 5.f);
     s.vr_haptics = std::clamp(s.vr_haptics, 0.f, 1.f);
+    s.vr_haptics_hit = std::clamp(s.vr_haptics_hit, 0.f, 1.f);
+    s.vr_laser_length = std::clamp(s.vr_laser_length, 5, 500);
+    s.vr_wrist_size = std::clamp(s.vr_wrist_size, 20, 60);
+    s.vr_menu_size = std::clamp(s.vr_menu_size, 1.f, 5.f);
+    s.vr_foveation_size = std::clamp(s.vr_foveation_size, 50, 200);
     s.cheat_jump = std::clamp(s.cheat_jump, 100, 500);
     s.cheat_damage = std::clamp(s.cheat_damage, 100, 1000);
     return true;
@@ -567,6 +590,7 @@ bool save_settings(const Settings& s, const std::string& path) {
     o << "vr_resolution = " << s.vr_resolution << "    # percent of the headset's own resolution, 30-200\n";
     o << "vr_msaa = " << s.vr_msaa << "    # 1 (off), 2, 4, 8\n";
     o << "vr_foveation = " << s.vr_foveation << "    # 0 off, 1 with eye tracking, 2 always\n";
+    o << "vr_foveation_size = " << s.vr_foveation_size << "    # percent: how large the sharp area is\n";
     o << "vr_low_spec = " << s.vr_low_spec << "    # cheaper picture for standalone headsets: 0 off, 1 on, -1 automatic\n";
     o << "vr_refresh_rate = " << s.vr_rate << "    # Hz, 0 = the headset's choice\n";
     o << "vr_left_handed = " << (s.vr_left_handed ? 1 : 0) << "\n";
@@ -577,12 +601,25 @@ bool save_settings(const Settings& s, const std::string& path) {
     o << "vr_turn_speed = " << s.vr_turn_speed << "    # degrees per second\n";
     o << "vr_world_scale = " << s.vr_world_scale << "    # above 1: the world looks larger\n";
     o << "vr_gun_pitch = " << s.vr_gun_pitch << "    # degrees the weapons tilt up in the hand\n";
-    o << "vr_laser = " << (s.vr_laser ? 1 : 0) << "    # dot where the weapon points\n";
+    o << "vr_laser = " << (s.vr_laser ? 1 : 0) << "    # a laser from each weapon\n";
+    o << "vr_laser_length = " << s.vr_laser_length << "    # metres\n";
+    o << "vr_ammo_screens = " << (s.vr_ammo_screens ? 1 : 0) << "    # ammunition readouts on the guns\n";
+    o << "vr_cockpit = " << (s.vr_cockpit ? 1 : 0) << "    # vehicles: sit in the driver's seat, with controls to grab (0: the game's own camera)\n";
+    o << "vr_scope_live = " << (s.vr_scope_live ? 1 : 0) << "    # the sniper scope's picture is always on\n";
+    for (int i = 0; i < 12; i++) {  // (only those that were changed)
+        const float* g = s.vr_gun_offset[i];
+        if (g[0] || g[1] || g[2] || g[3] || g[4])
+            o << "vr_gun_offset_" << i << " = " << g[0] << " " << g[1] << " " << g[2] << " " << g[3] << " " << g[4] << "    # cm right, up, back; degrees up, right\n";
+    }
     o << "vr_scope_zoom = " << s.vr_scope_zoom << "\n";
     o << "vr_hud = " << (s.vr_hud ? 1 : 0) << "\n";
+    o << "vr_hud_wrist = " << (s.vr_hud_wrist ? 1 : 0) << "    # health and ammunition on the wrists\n";
+    o << "vr_wrist_size = " << s.vr_wrist_size << "    # cm the whole HUD would span there\n";
     o << "vr_hud_distance = " << s.vr_hud_distance << "    # metres\n";
     o << "vr_menu_distance = " << s.vr_menu_distance << "    # metres\n";
-    o << "vr_haptics = " << s.vr_haptics << "    # vibration strength, 0-1\n";
+    o << "vr_menu_size = " << s.vr_menu_size << "    # metres wide\n";
+    o << "vr_haptics = " << s.vr_haptics << "    # vibration of shots, 0-1\n";
+    o << "vr_haptics_hit = " << s.vr_haptics_hit << "    # vibration when hurt, 0-1\n";
     o << "vr_mirror = " << (s.vr_mirror ? 1 : 0) << "    # left eye in the window\n";
     o << "[general]\n";
     o << "pause_in_menu = " << (s.pause_in_menu ? 1 : 0) << "\n";

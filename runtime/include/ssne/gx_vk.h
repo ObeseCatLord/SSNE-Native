@@ -79,7 +79,15 @@ struct VkrQuad {                 // drawn over the scene (weapon wheel), world a
     float color[4] = {1, 1, 1, 1};
     float round = 0;             // 1: cut to a disc; > 1: a ring whose inner radius is round - 1
     float arc = 1;               // drawn part of the ring, clockwise from the top
+    bool premultiplied = false;  // tex has premultiplied alpha
 };
+// Models of our own (cabins of vehicles, hands), lit and depth tested. Vertices: 16 bytes, see port/models.
+struct VkrMesh {
+    uint32_t first = 0, count = 0;  // indices
+    float place[12] = {};        // model (positions / 4) -> tracking
+    float light[3] = {1, 1, 1};
+};
+void vkr_set_meshes(const void* vertices, size_t bytes, const uint32_t* indices, size_t count);  // the one buffer of them
 // All 3x4 matrices are row-major. "Tracking" units are the game's units.
 struct VkrEyes {
     int w = 0, h = 0;            // per eye
@@ -89,9 +97,17 @@ struct VkrEyes {
     bool weapon = false;
     float gun[2][12] = {};       // game view -> tracking, for the gun in the left / right hand
     int main_hand = 1;
-    struct Laser { bool on = false; float pos[3] = {}, dir[3] = {}; } laser[2];  // tracking
-    float laser_color[4] = {1, 0.15f, 0.1f, 0.9f};
-    float laser_size = 0.006f;   // radius per distance
+    // Aim lasers (tracking space): a beam of `length`, and a dot at its end where it meets something (hit; see vkr_trace).
+    struct Laser { bool on = false, hit = false; float pos[3] = {}, dir[3] = {}, length = 0; } laser[2];
+    float laser_color[4] = {1, 0.1f, 0.1f, 0.9f};
+    float laser_size = 0.006f;   // the dot: radius per distance
+    float laser_width = 0.0018f; // the beam: radius (never thinner than a pixel)
+    const VkrMesh* meshes = nullptr;  // drawn in front of the world, sharing the depth of the game's own cockpit
+    int nmeshes = 0;
+    float sun[3] = {0, 1, 0};    // tracking: where the light on them comes from
+    // The glass of the sniper scope's eyepiece (tracking; right, up: to its edge). It shows the picture last drawn with
+    // VkrPanel::scope the way a telescope does: along each eye's line of sight, `edge`: tangent off its axis where it ends.
+    struct Lens { bool on = false, bold = false; float center[3] = {}, right[3] = {}, up[3] = {}, edge = 0.55f; } lens;
     const VkrQuad* quads = nullptr;
     int nquads = 0;
     int msaa = 1;
@@ -104,17 +120,22 @@ struct VkrEyes {
     VkFormat dst_format = VK_FORMAT_R8G8B8A8_SRGB;
 };
 void vkr_draw_eyes(const VkrEyes& e);
-struct VkrPanel {                // the HUD, or the sniper scope's picture, into a layer of its own
+struct VkrPanel {                // the HUD into a layer of its own, or the sniper scope's picture (for VkrEyes::lens; dst: optional)
     bool scope = false;
     int w = 0, h = 0;
     float tan[4] = {};           // scope: its view
     float view[12] = {};         // scope: game view -> scope
     bool crosshair = false, visor = false;
+    float skip[2][4] = {};       // HUD: parts left out of dst (left, top, right, bottom; 0..1), shown elsewhere (vkr_hud_view)
     VkImage dst = VK_NULL_HANDLE;
     VkImageView dst_view = VK_NULL_HANDLE;
     VkFormat dst_format = VK_FORMAT_R8G8B8A8_SRGB;
 };
 void vkr_draw_panel(const VkrPanel& p);
+VkImageView vkr_hud_view();      // the HUD as last drawn, all of it, for a VkrQuad (premultiplied alpha)
+// Distance along a ray (game view space, unit direction) to the first solid surface of the current frame's scene; max: none.
+float vkr_trace(const float pos[3], const float dir[3], float max);
+bool vkr_has_crosshair();        // the game draws one in this frame
 // The flat output (or any view in the shader-read layout) scaled into an image: menus and films on a panel.
 // Copies a picture (shader-read layout) into a rectangle of a w x h target (color attachment layout). `uv`: the part of
 // the source (left, top, right, bottom). keep: the rest of the target stays, else it becomes `clear`.

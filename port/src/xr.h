@@ -59,7 +59,7 @@ bool begin_frame(Frame& f);      // waits for the headset; false: no frame now
 
 // Swapchains: pictures for the headset's layers.
 struct Target { VkImage image = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; int w = 0, h = 0; };
-enum Chain { EYES, HUD, PANEL, SCOPE, CHAINS };
+enum Chain { EYES, HUD, PANEL, CHAINS };
 bool acquire(Chain c, int w, int h, Target& t);  // EYES: w x h per eye, two layers. Made again when the size changes
 struct Quad { Chain chain; Pose pose; float w = 1, h = 1; };  // metres; premultiplied alpha
 // Ends the frame: after the drawing was submitted. eyes: show EYES with the views given (as they were drawn).

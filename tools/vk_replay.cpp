@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
         if (!f) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
         VrFrameTag tag = f->vr;
         if (guns) { char g[64]; snprintf(g, sizeof(g), "/guns_%05zu.txt", n); write_guns(*f, out + g); }
-        double cpu = 0;
+        double cpu = 0, trace_ms = 0;
         int cpu_n = 0;
         vkr_begin();
         vkr_set_frame(std::move(f));
@@ -234,9 +234,27 @@ int main(int argc, char** argv) {
                 pose(g, e.gun[k]);
                 e.laser[k].on = k == 1 || tag.dual;
                 for (int r = 0; r < 3; r++) { e.laser[k].pos[r] = e.gun[k][r * 4 + 3]; e.laser[k].dir[r] = -e.gun[k][r * 4 + 2]; }
+                const auto t0 = std::chrono::steady_clock::now();
+                e.laser[k].length = vkr_trace(e.laser[k].pos, e.laser[k].dir, 120);  // (the game's view is the tracking space here)
+                e.laser[k].hit = e.laser[k].length < 120;
+                trace_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             }
             e.weapon = true;
             e.foveate = foveate;
+            VkrMesh mesh[2];
+            if (demo) {  // two glowing squares over the box: a dark one covers the left half of a bright one further away
+                struct { int16_t pos[4]; int8_t nrm[4]; uint8_t col[4]; } v[8];
+                for (int i = 0; i < 8; i++) {
+                    const bool near = i >= 4;
+                    const float x = (i & 1 ? (near ? 0.f : .1f) : -.1f), y = .55f + (i & 2 ? .1f : -.1f), z = near ? -.9f : -1.f;
+                    v[i] = {{int16_t(x * 8191), int16_t(y * 8191), int16_t(z * 8191), 32767}, {0, 0, 127, -91}, {uint8_t(near ? 40 : 255), uint8_t(near ? 40 : 255), uint8_t(near ? 40 : 255), 170}};
+                }
+                const uint32_t ix[12] = {4, 5, 6, 5, 7, 6, 0, 1, 2, 1, 3, 2};
+                vkr_set_meshes(v, sizeof(v), ix, 12);
+                for (int i = 0; i < 2; i++) { mesh[i].first = uint32_t(i) * 6; mesh[i].count = 6; memcpy(mesh[i].place, ident, 48); }
+                e.meshes = mesh; e.nmeshes = 2;
+                check("aim beam: ends at the box", e.laser[1].hit && std::fabs(e.laser[1].length - 1.6f) < .01f, e.laser[1].length);
+            }
             e.dst = eyes.image; e.dst_view = eyes.view; e.dst_format = eyes.format;
             VkrQuad q[2];
             float c0[3] = {0.0f, 0.1f, -0.5f};
@@ -250,15 +268,19 @@ int main(int argc, char** argv) {
             l.scope = true; l.w = l.h = 512; l.dst = lens.image; l.dst_view = lens.view; l.dst_format = lens.format;
             const float lt[4] = {-0.15f, 0.15f, 0.15f, -0.15f};
             memcpy(l.tan, lt, 16); memcpy(l.view, ident, 48);
+            if (scope) {  // glass over the middle of the box, showing it five times as large
+                e.lens.on = true; e.lens.center[2] = -.35f; e.lens.right[0] = e.lens.up[1] = .03f;
+                for (int i = 0; i < 4; i++) l.tan[i] = (i == 0 || i == 3 ? -1.f : 1.f) * e.lens.edge / 5;
+            }
             double ms; int gn;
             vkr_take_gpu_time(ms, gn);
             for (int r = 0; r < repeat; r++) {
                 auto t0 = std::chrono::steady_clock::now();
                 vkr_begin();
                 auto t1 = std::chrono::steady_clock::now();
+                if (scope) vkr_draw_panel(l);
                 vkr_draw_eyes(e);
                 vkr_draw_panel(p);
-                if (scope) vkr_draw_panel(l);
                 vkr_end();
                 cpu += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
                 cpu_n++;
@@ -274,6 +296,26 @@ int main(int argc, char** argv) {
                     check(k ? "right eye: box" : "left eye: box", std::fabs(r.x - x) < .004f && std::fabs(r.y - .5f) < .02f, r.x - x);
                     check(k ? "right eye: size" : "left eye: size", std::fabs(r.share - .04f) < .006f, r.share);
                     check(k ? "right eye: gun" : "left eye: gun", b.share > .0005f, b.share);
+                    auto at = [&](float x, float y, float z) {  // the picture where a point of the room is, and its neighbors
+                        const float *m = e.eye[k], *t = e.tan[k];
+                        const float vx = m[0] * x + m[1] * y + m[2] * z + m[3], vy = m[4] * x + m[5] * y + m[6] * z + m[7], vz = -(m[8] * x + m[9] * y + m[10] * z + m[11]);
+                        const int cx = int((vx / vz - t[0]) / (t[1] - t[0]) * float(eye)), cy = int((t[2] - vy / vz) / (t[2] - t[3]) * float(eye));
+                        std::vector<uint32_t> c;
+                        for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) if (got && cx + i >= 0 && cx + i < eye && cy + j >= 0 && cy + j < eye) c.push_back(px[size_t(cy + j) * size_t(eye) + size_t(cx + i)]);
+                        return c;
+                    };
+                    int red = -255, bright = 255, dark = 0;
+                    for (uint32_t c : at(.2f, -.25f, -1.1f)) red = std::max(red, int(c & 255) - int(c >> 8 & 255));
+                    for (uint32_t c : at(.05f, .55f, -1)) bright = std::min(bright, int(c & 255));
+                    for (uint32_t c : at(-.05f, .55f, -.9f)) dark = std::max(dark, int(c & 255));
+                    check(k ? "right eye: aim beam" : "left eye: aim beam", red > 60, float(red));
+                    check(k ? "right eye: models" : "left eye: models", bright > 200 && bright < 255 + 1 && dark > 0 && dark < 100, float(bright - dark));
+                    if (scope) {
+                        int rim = 255, in = 0;
+                        for (uint32_t c : at(0, .0294f, -.35f)) rim = std::min(rim, int(c & 255));
+                        for (uint32_t c : at(.015f, .015f, -.35f)) in = std::max(in, int(c & 255) - int(c >> 8 & 255));
+                        check(k ? "right eye: scope" : "left eye: scope", in > 60 && rim < 60, float(in - rim));
+                    }
                     // green: only the wheel's ring above the middle, not the HUD bar at the bottom left
                     check(k ? "right eye: wheel, no HUD" : "left eye: wheel, no HUD", scope ? g.share == 0 : g.share > .0005f && std::fabs(g.y - .4f) < .03f, g.y);
                 }
@@ -289,7 +331,7 @@ int main(int argc, char** argv) {
             snprintf(name, sizeof(name), "/lens_%05zu.ppm", n);
             if (scope && vkr_read_image(lens, 0, px)) write_ppm(out + name, px, 512, 512, true);
             vkr_take_gpu_time(ms, gn);
-            printf("  both eyes + HUD: CPU %.2f ms, GPU %.2f ms", cpu / cpu_n, gn ? ms / gn : 0.0);
+            printf("  both eyes + HUD: CPU %.2f ms, GPU %.2f ms, aim lasers %.2f ms", cpu / cpu_n, gn ? ms / gn : 0.0, trace_ms);
         }
         printf("\n");
     }

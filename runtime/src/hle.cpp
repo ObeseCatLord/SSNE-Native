@@ -1234,6 +1234,26 @@ bool vr_camera(uint32_t player, float cam[12], int& mode) {
     return true;
 }
 
+// The vehicle the player drives: its class (first word of the C++ object at +0x48) and its transform at +0x194, 3x4 with
+// the columns right, up, forward, position, like the camera's.
+constexpr uint32_t kJeepClass = 0x802255E8, kSubmarineClass = 0x80224DB0;
+void vr_vehicle(uint32_t player, VrFrameTag& t) {
+    const uint32_t v = mem_read32(player + 0x6C4);
+    if (!guest_ptr(v)) return;
+    float m[12];
+    for (int i = 0; i < 12; i++) {
+        m[i] = u2f(mem_read32(v + 0x194 + uint32_t(i) * 4));
+        if (!std::isfinite(m[i])) return;
+    }
+    for (int r = 0; r < 3; r++) {
+        const float s = r == 2 ? -1.f : 1.f;
+        t.body[r * 4] = s * m[r * 4]; t.body[r * 4 + 1] = s * m[r * 4 + 1];
+        t.body[r * 4 + 2] = -s * m[r * 4 + 2]; t.body[r * 4 + 3] = s * m[r * 4 + 3];
+    }
+    const uint32_t c = mem_read32(v + 0x48);
+    t.vehicle_kind = c == kJeepClass ? 1 : c == kSubmarineClass ? 2 : 0;
+}
+
 bool vr_playing_on_foot(uint32_t player) {
     return g_vr_ok && g_vr_in.active && vr_single_player() && player == mem_read32(kPlayerPtr) &&
            mem_read32(player + 0x340) != 3;
@@ -1374,6 +1394,7 @@ void vr_note_scene(PPCContext&) {
     if (!vr_camera(player, t.cam, mode) || !g_player_control.load()) return;
     t.valid = true;
     t.vehicle = mem_read32(player + 0x340) == 3;
+    if (t.vehicle) vr_vehicle(player, t);
     t.weapon = int(mem_read32(player + 0x5DC));
     if (t.weapon < 0 || t.weapon > 11) t.weapon = -1;
     t.dual = t.weapon >= 0 && mem_read32(player + 0x4BC + 0x18 * uint32_t(t.weapon) + 0xC) == 2;  // guns in use

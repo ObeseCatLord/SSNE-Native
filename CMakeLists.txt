@@ -189,7 +189,7 @@ endif()
 
 if(SSNE_BUILD_PORT)
   set(PORT_SOURCES port/src/main.cpp port/src/settings.cpp port/src/settings_menu.cpp port/src/png_write.cpp
-    port/src/video.cpp port/src/xr.cpp port/src/vr.cpp)
+    port/src/video.cpp port/src/xr.cpp port/src/vr.cpp port/src/cabin.cpp)
   if(SSNE_RECOMPILED_DIR)
     file(GLOB RECOMPILED_SOURCES CONFIGURE_DEPENDS ${SSNE_RECOMPILED_DIR}/*.cpp)
     list(APPEND PORT_SOURCES ${RECOMPILED_SOURCES})
@@ -212,6 +212,13 @@ if(SSNE_BUILD_PORT)
   target_link_libraries(ssne-port PRIVATE ssne-runtime imgui SDL2::SDL2main)
   if(SSNE_VULKAN)
     target_include_directories(ssne-port PRIVATE ${SSNE_OPENXR_INCLUDE})
+    # Cabins of the vehicles and the driver's hands for VR (made by tools/blender/vehicle_cabins.py).
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/embed/cabins_bin.h
+      COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/port/models/cabins.bin -DOUT=${CMAKE_BINARY_DIR}/embed/cabins_bin.h
+              -DNAME=cabins_bin -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+      DEPENDS ${CMAKE_SOURCE_DIR}/port/models/cabins.bin ${CMAKE_SOURCE_DIR}/cmake/embed.cmake)
+    target_sources(ssne-port PRIVATE ${CMAKE_BINARY_DIR}/embed/cabins_bin.h)
+    target_include_directories(ssne-port PRIVATE ${CMAKE_BINARY_DIR}/embed)
   endif()
   set_target_properties(ssne-port PROPERTIES OUTPUT_NAME "SSNE-Native-Game")
   if(WIN32)

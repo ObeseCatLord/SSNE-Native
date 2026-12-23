@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "cabin.h"
 #include "ssne/runtime.h"
 
 // Spaces: "tracking" is OpenXR's LOCAL space scaled to game units; "world" the game's (see ssne/vr.h). They differ by a
@@ -87,7 +88,12 @@ const Gun kGuns[12] = {
     {{.23f, -.45f, -.30f}, {.22f, -.25f, -.9f}, 0, 0},       // cannon
     {{.20f, -.23f, -.46f}, {.18f, -.12f, -.75f}, 0, 0},      // Serious Bomb
 };
-const V3 kScopeLens{.15f, -.05f, -.25f};
+// The glass of the sniper scope's eyepiece, from the grip along the barrel's axes, and its radius (units).
+const V3 kScopeLens{-.0163f, .2001f, -.1442f};
+constexpr float kScopeRadius = .0287f, kScopeEdge = .55f;  // edge: how far off its axis (tangent) the scope still shows something
+// Where each gun's ammunition readout stands: on its rear top, from the grip along the barrel's axes (units).
+const V3 kReadout[12] = {{}, {-.01f, .125f, -.08f}, {0, .19f, -.05f}, {-.005f, .108f, -.02f}, {-.10f, -.09f, -.25f}, {0, .405f, -.24f}, {0, .18f, -.12f},
+                         {.10f, .31f, -.10f}, {-.01f, .144f, .02f}, {0, .27f, -.18f}, {0, .338f, .02f}, {0, .125f, -.08f}};
 const char* const kNames[12] = {"Chainsaw", "Desert Hawk", "Uzis", "Double Shotgun", "Minigun", "Grenade Launcher", "Rocket Launcher",
                                 "Flamethrower", "Sniper Rifle", "Sirian Power Gun", "Cannon", "Serious Bomb"};
 // Weapon icons in the game's HUD texture (512 x 512; left, top, right, bottom).
@@ -97,12 +103,12 @@ enum { ACT_NETRICSA, ACT_MENU, ACT_SAVE, ACT_LOAD, ACT_OPTIONS, ACTIONS };
 const char* const kActionNames[ACTIONS] = {"NETRICSA", "Game Menu", "Quick Save", "Quick Load", "VR Options"};
 const char* const kActionShort[ACTIONS] = {"NET", "MENU", "SAVE", "LOAD", "VR"};
 
-struct Controller { bool ok = false; M3 aim; V3 grip, pos; float trigger = 0; };  // tracking space, units; pos: the aim pose's
+struct Controller { bool ok = false; M3 aim, hold; V3 grip, pos; float trigger = 0; };  // tracking space, units; hold: the grip's axes; pos: the aim pose's
 
 // ---- state
 float g_units = kUnitsPerMetre;      // game units per metre
 float g_yaw = 0;                     // turn from tracking to world
-V3 g_anchor;
+V3 g_anchor, g_seat_anchor;           // (seat: where the head was when the player sat down)
 bool g_need_anchor = true, g_need_height = true;
 bool g_playing = false, g_vehicle = false;
 float g_vehicle_head = 0;            // the head's direction when the vehicle was entered: its front
@@ -147,10 +153,35 @@ struct Wheel {
     V3 stick_pos, stick_dir;
 } g_wheel;
 
-VkImageView g_label[12 + ACTIONS] = {}, g_short[ACTIONS] = {};
-float g_label_aspect[12 + ACTIONS] = {}, g_short_aspect[ACTIONS] = {};
+VkImageView g_label[12 + ACTIONS] = {}, g_short[ACTIONS] = {}, g_digit[10] = {};
+float g_label_aspect[12 + ACTIONS] = {}, g_short_aspect[ACTIONS] = {}, g_digit_aspect[10] = {};
 
+// The driver's place (units, right / up / back in the vehicle) and what the hands do there.
+enum Hold { NOTHING, WHEEL, STICK, THROTTLE };
+struct Driving {
+    int held[2] = {};                // Hold
+    bool squeezed[2] = {};
+    float at[2] = {}, rel[2] = {};   // wheel: the hand's angle, and where on the rim it holds; stick: the hand's twist
+    V3 off[2];                       // stick, throttle: the hand's distance from the grip's middle
+    float angle = 0;                 // wheel: + = to the left
+    float side = 0, back = 0, twist = 0;  // stick: radians, to the right / towards the driver / turned to the right
+    float throttle = 0;              // radians, + = ahead; stays where it is left
+    float speed = 0; V3 last; double last_t = -1;  // units per second
+    float gas = 0;                   // for the pedals: 1 ahead ... -1 back
+} g_drive;
+constexpr V3 kSeat[3] = {{0, 0, 0}, {-.62f, 1.98f, .15f}, {0, 0, 0}};
+constexpr float kRim = .205f, kStickLength = .42f, kStickMax = .38f, kLeverLength = .25f, kLeverMax = .72f;
+bool g_cockpit = true;
+Rigid g_glove[2];                    // where the gloves are drawn (tracking; both with the right hand's axes)
+double g_time = 0;
+
+bool seated() { return g_cockpit && g_playing && g_vehicle && (g_tag.vehicle_kind == 1 || g_tag.vehicle_kind == 2); }
+Rigid seat_from_tracking() {  // tracking -> vehicle
+    const M3 r = turn_y(-g_vehicle_head);
+    return {r, kSeat[g_tag.vehicle_kind] - r * g_seat_anchor};
+}
 Rigid world_from_tracking() {
+    if (seated()) return get(g_tag.body) * seat_from_tracking();
     const M3 r = turn_y(g_yaw);
     V3 eye{g_tag.cam[3], g_tag.cam[7] - g_tag.bob, g_tag.cam[11]};
     return {r, eye - r * g_anchor};
@@ -176,6 +207,11 @@ void turn(float a) {
     g_anchor.x = n.x; g_anchor.z = n.z;
 }
 
+// The direction the gun in a hand points: right, up, back (tracking).
+M3 gun_aim(int hand, int weapon, bool off, const Settings& s) {
+    const float k = kPi / 180, *o = s.vr_gun_offset[std::clamp(weapon, 0, 11)];
+    return g_hand[hand].aim * turn_y((off ? -o[4] : o[4]) * k) * tilt_x((float(s.vr_gun_pitch) + o[3]) * k);
+}
 // Game view -> tracking for the gun in a hand. off: the second of two guns (mirrored).
 Rigid gun_matrix(int hand, int weapon, bool off, const Settings& s) {
     const Gun& g = kGuns[std::clamp(weapon, 0, 11)];
@@ -184,8 +220,9 @@ Rigid gun_matrix(int hand, int weapon, bool off, const Settings& s) {
     if (off) { grip.x = -grip.x; yaw = -yaw; }
     const float k = kPi / 180;
     const M3 straight = transpose(turn_y(yaw * k) * tilt_x(g.pitch * k));  // barrel -> straight ahead
-    const M3 r = g_hand[hand].aim * tilt_x(s.vr_gun_pitch * k) * straight;
-    return {r, g_hand[hand].grip - r * grip};
+    const M3 aim = gun_aim(hand, weapon, off, s), r = aim * straight;
+    const float* o = s.vr_gun_offset[std::clamp(weapon, 0, 11)];
+    return {r, g_hand[hand].grip + aim * V3{off ? -o[0] : o[0], o[1], o[2]} * (g_units / 100) - r * grip};
 }
 V3 muzzle_of(int hand, int weapon, bool off, const Settings& s) {
     V3 m = kGuns[std::clamp(weapon, 0, 11)].muzzle;
@@ -209,7 +246,9 @@ void follow(Follow& f, float dt, float start, float stop, float speed) {
     if (len(off) > 0.5f * g_units) f.at = f.at + off * std::min(1.f, dt * 4);
 }
 
+float g_menu_size = 2.2f;
 void place_panel(const Settings& s, float dt) {
+    g_menu_size = s.vr_menu_size;
     follow(g_panel, dt, 35 * kPi / 180, 8 * kPi / 180, 90 * kPi / 180);
     const M3 r = turn_y(g_panel.yaw);
     g_panel_pose = pose_of(r, g_panel.at + r * V3{0, 0, -s.vr_menu_distance * g_units});
@@ -338,6 +377,261 @@ VkImageView make_label(const char* text, float& aspect) {
     return ssne::vkr_texture(w * kUp, h * kUp, out.data());
 }
 
+// A seven-segment digit for the readouts on the guns.
+VkImageView make_digit(int n, float& aspect) {
+    static const uint8_t kLit[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};  // top, right x2, bottom, left x2, middle
+    static const float kSeg[7][4] = {{0, 1, 1, 1}, {1, 1, 1, .5f}, {1, .5f, 1, 0}, {0, 0, 1, 0}, {0, .5f, 0, 0}, {0, 1, 0, .5f}, {0, .5f, 1, .5f}};
+    constexpr int w = 40, h = 64;
+    constexpr float kEdge = 7, kThick = 4.2f, kGap = 2.5f;
+    std::vector<uint32_t> out(size_t(w) * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float a = 0;
+            for (int s = 0; s < 7; s++) {
+                if (!((kLit[n] >> s) & 1)) continue;
+                const float* k = kSeg[s];
+                float x0 = kEdge + k[0] * (w - 2 * kEdge), y0 = kEdge + (1 - k[1]) * (h - 2 * kEdge), x1 = kEdge + k[2] * (w - 2 * kEdge), y1 = kEdge + (1 - k[3]) * (h - 2 * kEdge);
+                if (y0 == y1) { x0 += kGap; x1 -= kGap; } else { y0 += kGap; y1 -= kGap; }
+                const float px = float(x) + .5f, py = float(y) + .5f;
+                const float d = std::hypot(px - std::clamp(px, x0, x1), py - std::clamp(py, y0, y1));
+                a = std::max(a, std::clamp(kThick + .5f - d, 0.f, 1.f));
+            }
+            out[size_t(y) * w + x] = 0x00FFFFFFu | (uint32_t(a * 255 + .5f) << 24);
+        }
+    aspect = float(w) / h;
+    return ssne::vkr_texture(w, h, out.data());
+}
+
+void add_quad(std::vector<ssne::VkrQuad>& out, V3 c, V3 r, V3 u, VkImageView tex, const float* uv, uint32_t rgb, float alpha, float round = 0, float arc = 1) {
+    ssne::VkrQuad q;
+    q.center[0] = c.x; q.center[1] = c.y; q.center[2] = c.z;
+    q.right[0] = r.x; q.right[1] = r.y; q.right[2] = r.z;
+    q.up[0] = u.x; q.up[1] = u.y; q.up[2] = u.z;
+    q.tex = tex;
+    if (uv) memcpy(q.uv, uv, 16);
+    for (int i = 0; i < 3; i++) q.color[i] = float((rgb >> (16 - 8 * i)) & 255) / 255.f;
+    q.color[3] = alpha;
+    q.round = round; q.arc = arc;
+    out.push_back(q);
+}
+float fade(float v, float from, float to) { const float t = std::clamp((v - from) / (to - from), 0.f, 1.f); return t * t * (3 - 2 * t); }
+
+// ---------------------------------------------------------------- readouts on the guns
+void readout_quads(std::vector<ssne::VkrQuad>& out, int hand, bool off, const ssne::VrGameState& st, const Settings& s) {
+    const int id = g_tag.weapon;
+    if (id <= 0 || id > 11 || st.weapon != id || st.max_ammo[id] <= 0) return;
+    if (!g_digit[0]) for (int i = 0; i < 10; i++) g_digit[i] = make_digit(i, g_digit_aspect[i]);
+    const M3 aim = gun_aim(hand, id, off, s), r = aim * tilt_x(-30 * kPi / 180);  // faces the shooter, leaning back
+    V3 at = kReadout[id];
+    if (off) at.x = -at.x;
+    const float hh = .0125f * g_units, dw = .0085f * g_units;
+    const float* o = s.vr_gun_offset[id];
+    const V3 c = g_hand[hand].grip + aim * (at + V3{off ? -o[0] : o[0], o[1], o[2]} * (g_units / 100)) + r.y * hh;
+    if (dot(norm(g_head - c), r.z) < .15f) return;  // seen from behind
+    const int have = std::clamp(st.ammo[id], 0, 999), places = std::max(2, have > 99 ? 3 : have > 9 ? 2 : 1);
+    const bool low = have * 10 <= st.max_ammo[id];
+    const uint32_t col = !low ? 0x7CE8FF : std::fmod(g_time, .6) < .4 ? 0xFF4030 : 0x702018;
+    add_quad(out, c, r.x * (dw * (float(places) + .5f)), r.y * hh, VK_NULL_HANDLE, nullptr, 0x05080C, .85f);
+    for (int i = 0, v = have; i < places; i++, v /= 10) {
+        if (i > 0 && v == 0) break;
+        const float x = dw * float(places - 1 - 2 * i), h = hh * .92f, w = h * g_digit_aspect[v % 10];
+        if (g_digit[v % 10]) add_quad(out, c + r.x * x + r.z * (.001f * g_units), r.x * w, r.y * h, g_digit[v % 10], nullptr, col, 1);
+    }
+}
+
+// ---------------------------------------------------------------- the sniper scope
+// Draws what the scope sees and says where its glass is. The picture is taken at the muzzle, so the cross is where the
+// shot goes; the glass shows it magnified along each eye's line of sight.
+ssne::VkrEyes::Lens draw_scope(const Rigid& scene, const Settings& s) {
+    ssne::VkrEyes::Lens l;
+    const int mh = main_hand(s);
+    const bool was = g_scope;
+    g_scope = false;
+    if (g_tag.weapon != kSniper || !g_hand[mh].ok || g_vehicle || g_wheel.open || g_menu_open) return l;
+    const M3 aim = gun_aim(mh, kSniper, false, s);
+    const float* o = s.vr_gun_offset[kSniper];
+    const V3 at = g_hand[mh].grip + aim * (kScopeLens + V3{o[0], o[1], o[2]} * (g_units / 100) + V3{0, 0, .002f});
+    const V3 to = metres(at - g_head);
+    const float d = len(to), in_line = d > .01f ? dot(norm(to), aim.z * -1.f) : 1.f;
+    g_scope = d < (was ? .4f : .32f) && in_line > (was ? .75f : .85f);  // an eye is behind it
+    if (!g_scope && (!s.vr_scope_live || low_spec(s) || d > 1.2f || in_line < .5f)) return l;
+    ssne::VkrPanel p;
+    p.scope = true;
+    p.w = p.h = low_spec(s) ? 768 : 1280;
+    const float half = kScopeEdge / std::clamp(s.vr_scope_zoom * kScopeSteps[g_scope_step], 1.5f, 24.f);
+    p.tan[0] = p.tan[3] = -half; p.tan[1] = p.tan[2] = half;
+    put(inverse(Rigid{aim, muzzle_of(mh, kSniper, false, s)}) * scene, p.view);
+    ssne::vkr_draw_panel(p);
+    const V3 r = aim.x * kScopeRadius, u = aim.y * kScopeRadius;
+    l.on = true; l.bold = g_scope; l.edge = kScopeEdge;
+    l.center[0] = at.x; l.center[1] = at.y; l.center[2] = at.z;
+    l.right[0] = r.x; l.right[1] = r.y; l.right[2] = r.z;
+    l.up[0] = u.x; l.up[1] = u.y; l.up[2] = u.z;
+    return l;
+}
+
+// ---------------------------------------------------------------- the HUD on the wrists
+// Parts of the game's HUD picture: health and armor, ammunition (left, top, right, bottom).
+constexpr float kHudParts[2][4] = {{.02f, .72f, .37f, .99f}, {.83f, .825f, .99f, .99f}};
+
+// Watch faces on the back of the forearms, read with the arm across the chest; they fade when turned away from the eyes
+// or while the hand aims ahead.
+void wrist_quads(std::vector<ssne::VkrQuad>& out, const Settings& s) {
+    const VkImageView hud = ssne::vkr_hud_view();
+    if (!hud) return;
+    for (int h = 0; h < 2; h++) {
+        if (!g_hand[h].ok) continue;
+        const float* part = kHudParts[h == main_hand(s) ? 1 : 0];
+        const M3& a = g_hand[h].aim;
+        M3 face = M3{a.z * (h ? 1.f : -1.f), a.x * (h ? 1.f : -1.f), a.y} * tilt_x(35 * kPi / 180);  // its top edge up, towards the eyes
+        V3 c = g_hand[h].pos + (a.y * .035f + a.z * .11f) * g_units;
+        float alpha = fade(dot(norm(g_head - c), face.z), .45f, .75f) * (1 - fade(dot(a.z * -1.f, norm(g_hand[h].pos - g_head)), .3f, .55f));
+        if (seated()) {  // on the cuff of the glove that is drawn there, turned upright and somewhat towards the eyes
+            const V3 back = norm(g_glove[h].r.x) * (h ? 1.f : -1.f);
+            c = g_glove[h] * V3{h ? .085f : -.085f, .137f, 0} + back * (.012f * g_units);
+            const V3 eye = norm(g_head - c);
+            alpha = fade(dot(eye, back), -.1f, .2f);
+            const V3 z = norm(back + eye * .8f), x = norm(cross(g_head_r.y, z));
+            face = {x, cross(z, x), z};
+        }
+        if (alpha < .02f) continue;
+        const float k = float(s.vr_wrist_size) / 100 * g_units * (h == main_hand(s) ? 1.4f : 1.f) * .5f;
+        const V3 r = face.x * ((part[2] - part[0]) * k), u = face.y * ((part[3] - part[1]) * k * .75f);
+        add_quad(out, c, r * 1.05f, u * 1.05f, VK_NULL_HANDLE, nullptr, 0x0A0E14, .55f * alpha);
+        add_quad(out, c + face.z * (.001f * g_units), r, u, hud, part, 0xFFFFFF, alpha);
+        out.back().premultiplied = true;
+    }
+}
+
+// ---------------------------------------------------------------- driving
+const cabin::Model& cabin_model() { return cabin::model(g_tag.vehicle_kind == 2 ? "submarine" : "jeep"); }
+Rigid pivot_of(const char* name) {
+    const cabin::Part* p = cabin::part(cabin_model(), name);
+    return p ? get(p->pivot) : Rigid{};
+}
+M3 spin(float a) { const float c = std::cos(a), s = std::sin(a); return {{c, 0, -s}, {0, 1, 0}, {s, 0, c}}; }  // about y, to the left
+V3 stick_axis() { return norm({std::sin(g_drive.side), std::cos(g_drive.side) * std::cos(g_drive.back), std::sin(g_drive.back)}); }
+V3 lever_axis() { return {0, std::cos(g_drive.throttle), -std::sin(g_drive.throttle)}; }
+
+void steer_by_hand(const xr::Input& in, float dt) {
+    Driving& d = g_drive;
+    if (!seated() || g_need_anchor) { d = Driving{}; return; }
+    // How fast the vehicle moves, for its instrument.
+    const V3 now{g_tag.body[3], g_tag.body[7], g_tag.body[11]};
+    if (d.last_t < 0) { d.last = now; d.last_t = g_time; }
+    if (g_time - d.last_t > .1) {
+        const float v = len(now - d.last) / float(g_time - d.last_t);
+        if (v < 200) d.speed += (v - d.speed) * .35f;
+        d.last = now; d.last_t = g_time;
+    }
+    const Rigid seat = seat_from_tracking();
+    const bool jeep = g_tag.vehicle_kind == 1;
+    const Rigid wheel = inverse(pivot_of("wheel"));
+    const V3 stick = pivot_of("stick").t, lever = pivot_of("throttle").t;
+    float turned = 0;
+    int hands = 0;
+    bool stick_held = false;
+    for (int h = 0; h < 2; h++) {
+        const bool squeeze = in.hand[h].squeeze, pressed = squeeze && !d.squeezed[h];
+        d.squeezed[h] = squeeze;
+        if (!squeeze) {
+            if (d.held[h] == THROTTLE && std::fabs(d.throttle) < .12f) d.throttle = 0;
+            d.held[h] = NOTHING;
+        }
+        if (!squeeze || !g_hand[h].ok) { stick_held |= d.held[h] == STICK; continue; }
+        const V3 p = seat * g_hand[h].grip;
+        if (jeep) {
+            const V3 q = wheel * p;
+            const float r = std::hypot(q.x, q.z), a = std::atan2(-q.z, q.x);
+            if (pressed && std::fabs(r - kRim) < .11f && std::fabs(q.y) < .14f) {
+                d.held[h] = WHEEL; d.at[h] = a; d.rel[h] = a - d.angle;
+                xr::haptic(h, .25f, .025f);
+            } else if (d.held[h] == WHEEL) {
+                if (r > .06f) { turned += wrap(a - d.at[h]); hands++; }  // (at the hub the direction means nothing)
+                d.at[h] = a;
+            }
+            continue;
+        }
+        const float yaw = yaw_of(seat.r * g_hand[h].hold);
+        if (pressed) {
+            const V3 to_stick = p - (stick + stick_axis() * kStickLength), to_lever = p - (lever + lever_axis() * kLeverLength);
+            const bool taken = d.held[1 - h] == STICK;
+            if (len(to_lever) < .17f && len(to_lever) < len(to_stick) && d.held[1 - h] != THROTTLE) { d.held[h] = THROTTLE; d.off[h] = to_lever; }
+            else if (len(to_stick) < .19f && !taken) { d.held[h] = STICK; d.off[h] = to_stick; d.at[h] = yaw; }
+            if (d.held[h]) xr::haptic(h, .25f, .025f);
+        }
+        if (d.held[h] == STICK) {
+            const V3 at = (p - d.off[h] - stick) * (1 / kStickLength);
+            d.side = std::clamp(std::asin(std::clamp(at.x, -.9f, .9f)), -kStickMax, kStickMax);
+            d.back = std::clamp(std::asin(std::clamp(at.z, -.9f, .9f)), -kStickMax, kStickMax);
+            d.twist = std::clamp(wrap(yaw - d.at[h]), -.8f, .8f);
+            stick_held = true;
+        } else if (d.held[h] == THROTTLE) {
+            const float before = d.throttle;
+            d.throttle = std::clamp(std::asin(std::clamp(-(p.z - d.off[h].z - lever.z) / kLeverLength, -.9f, .9f)), -kLeverMax, kLeverMax);
+            if ((before > .12f || before < -.12f) && std::fabs(d.throttle) <= .12f) xr::haptic(h, .3f, .02f);  // the notch in the middle
+        }
+    }
+    const float back = std::exp(-dt * 7);  // let go, the wheel and the stick spring back
+    if (hands) d.angle = std::clamp(d.angle + turned / float(hands), -.75f * kPi, .75f * kPi);
+    else if (d.held[0] != WHEEL && d.held[1] != WHEEL) d.angle *= back;
+    if (!stick_held) { d.side *= back; d.back *= back; d.twist *= back; }
+}
+
+// Everything of the cabin and the hands, where it is now (tracking).
+void cabin_meshes(std::vector<ssne::VkrMesh>& out, const ssne::VrGameState& st) {
+    const Rigid seat = seat_from_tracking(), to = inverse(seat);
+    const cabin::Model& m = cabin_model();
+    const Driving& d = g_drive;
+    auto dial = [](float f) { return Rigid{spin((135 - 270 * std::clamp(f, 0.f, 1.f)) * kPi / 180), {}}; };
+    const V3 up = stick_axis(), z = norm(cross({1, 0, 0}, up));
+    for (int i = 0; i < m.count; i++) {
+        const cabin::Part& p = m.parts[i];
+        const std::string n = p.name;
+        Rigid move;
+        if (n == "wheel") move.r = spin(d.angle);
+        else if (n == "speed") move = dial(d.speed / kUnitsPerMetre * 3.6f / 160);
+        else if (n == "health") move = dial(st.health / 200);
+        else if (n == "gas") move.r = tilt_x(-.35f * std::max(0.f, d.gas));
+        else if (n == "brake") move.r = tilt_x(-.35f * std::max(0.f, -d.gas));
+        else if (n == "stick") move.r = M3{cross(up, z), up, z} * spin(-d.twist);
+        else if (n == "throttle") move.r = tilt_x(-d.throttle);
+        ssne::VkrMesh k;
+        k.first = p.first; k.count = p.count;
+        put(to * get(p.pivot) * move, k.place);
+        memcpy(k.light, m.light, sizeof(k.light));
+        out.push_back(k);
+    }
+    const Rigid wheel = pivot_of("wheel");
+    for (int h = 0; h < 2; h++) {
+        if (!g_hand[h].ok) continue;
+        M3 r = g_hand[h].hold;
+        V3 at = g_hand[h].grip, along;   // along: what the fist holds
+        if (d.held[h] == WHEEL) {
+            const float a = d.rel[h] + d.angle, c = std::cos(a), sn = std::sin(a);
+            at = to * (wheel * V3{kRim * c, 0, -kRim * sn}); along = to.r * (wheel.r * V3{-sn, 0, -c});
+        } else if (d.held[h] == STICK) {
+            at = to * (pivot_of("stick").t + up * (kStickLength - .01f)); along = to.r * up;
+        } else if (d.held[h] == THROTTLE) {
+            at = to * (pivot_of("throttle").t + lever_axis() * kLeverLength); along = to.r * V3{1, 0, 0};
+        }
+        if (d.held[h]) {  // the hand turns as little as it must to fit
+            if (dot(along, r.z) < 0) along = along * -1.f;
+            const V3 x = norm(r.x - along * dot(r.x, along));
+            r = {x, cross(along, x), along};
+        }
+        const cabin::Part* p = cabin::part(cabin::model(d.held[h] || d.squeezed[h] ? "hand_grip" : "hand_open"), "body");
+        if (!p) continue;
+        const float k = g_units / kUnitsPerMetre;
+        g_glove[h] = {{r.x * k, r.y * k, r.z * k}, at};
+        ssne::VkrMesh v;
+        v.first = p->first; v.count = p->count;
+        put({{r.x * (h ? k : -k), r.y * k, r.z * k}, at}, v.place);  // (the left one is the mirrored right one)
+        for (int i = 0; i < 3; i++) v.light[i] = .25f + .75f * m.light[i];
+        out.push_back(v);
+    }
+}
+
 void wheel_quads(std::vector<ssne::VkrQuad>& out, const ssne::VrGameState& st) {
     const Wheel& w = g_wheel;
     const int n = int(w.items.size());
@@ -347,17 +641,7 @@ void wheel_quads(std::vector<ssne::VkrQuad>& out, const ssne::VrGameState& st) {
     }
     const VkImageView icons = ssne::vkr_hud_icons();
     auto add = [&](V3 p, float hw, float hh, float layer, VkImageView tex, const float* uv, uint32_t rgb, float alpha, float round, float arc) {
-        ssne::VkrQuad q;
-        const V3 c = w.center + w.r * V3{p.x, p.y, layer * .0015f} * g_units, r = w.r.x * (hw * g_units), u = w.r.y * (hh * g_units);
-        q.center[0] = c.x; q.center[1] = c.y; q.center[2] = c.z;
-        q.right[0] = r.x; q.right[1] = r.y; q.right[2] = r.z;
-        q.up[0] = u.x; q.up[1] = u.y; q.up[2] = u.z;
-        q.tex = tex;
-        if (uv) memcpy(q.uv, uv, 16);
-        for (int i = 0; i < 3; i++) q.color[i] = float((rgb >> (16 - 8 * i)) & 255) / 255.f;
-        q.color[3] = alpha;
-        q.round = round; q.arc = arc;
-        out.push_back(q);
+        add_quad(out, w.center + w.r * V3{p.x, p.y, layer * .0015f} * g_units, w.r.x * (hw * g_units), w.r.y * (hh * g_units), tex, uv, rgb, alpha, round, arc);
     };
     for (int i = 0; i < n + ACTIONS; i++) {
         float size = 0;
@@ -457,7 +741,7 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
         lx = ly = 0;
     }
     if (turn_click) { g_pad.cx = rx; g_pad.cy = ry; rx = ry = 0; }
-    if (g_playing) {
+    if (g_playing && !(g_vehicle && g_tag.vehicle_kind == 2)) {
         if (std::fabs(ry) < .4f) g_flicked = false;
         else if (std::fabs(ry) > .75f && std::fabs(rx) < .5f && !g_flicked) { g_flicked = true; (ry > 0 ? g_y_pulse : g_x_pulse) = .1f; }
     }
@@ -492,13 +776,26 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
             g_pad.b = false;
         } else g_scope_btn = g_pad.b;
     } else if (g_playing) {  // driving: steer with either stick
+        const Driving& d = g_drive;
+        auto held = [&](Hold what) { return d.held[0] == what || d.held[1] == what; };
+        if (d.throttle != 0 && std::hypot(lx, ly) < .2f) ly = std::clamp(d.throttle / (kLeverMax * .9f), -1.f, 1.f);
         g_pad.lx = lx; g_pad.ly = ly;
-        if (!turn_click) g_pad.cx = std::fabs(rx) > std::fabs(lx) ? rx : lx;
+        g_drive.gas += (ly - g_drive.gas) * std::min(1.f, dt * 12);
+        if (!turn_click) {
+            g_pad.cx = std::fabs(rx) > std::fabs(lx) ? rx : lx;
+            if (g_tag.vehicle_kind == 2) g_pad.cy = ry;
+        }
+        if (held(WHEEL)) g_pad.cx = std::clamp(-d.angle / (.5f * kPi), -1.f, 1.f);
+        if (held(STICK)) {
+            float x = std::clamp(d.side / (kStickMax * .9f) + d.twist / .7f, -1.f, 1.f), y = std::clamp(d.back / (kStickMax * .9f), -1.f, 1.f);
+            deadzone(x, y, .1f);
+            g_pad.cx = x; g_pad.cy = -y;  // pulled: up (the game dives with its stick up)
+        }
         if (g_hold_all) return;
         g_pad.r = in.hand[mh].trigger > .5f;
         g_pad.b = in.hand[oh].trigger > .5f || in.reload;
         g_pad.a = in.use;
-        g_pad.l = in.jump || in.hand[0].squeeze || in.hand[1].squeeze;
+        g_pad.l = in.jump || (in.hand[0].squeeze && !g_drive.held[0]) || (in.hand[1].squeeze && !g_drive.held[1]);
     } else {                 // menus, films
         g_pad.lx = lx; g_pad.ly = ly;
         if (!turn_click) { g_pad.cx = rx; g_pad.cy = ry; }
@@ -557,7 +854,7 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
     const float units = kUnitsPerMetre / std::clamp(s.vr_world_scale, .5f, 2.f);
     if (units != g_units) {  // same place in the room
         const float k = units / g_units;
-        g_anchor = g_anchor * k; g_panel.at = g_panel.at * k; g_hud.at = g_hud.at * k;
+        g_anchor = g_anchor * k; g_seat_anchor = g_seat_anchor * k; g_panel.at = g_panel.at * k; g_hud.at = g_hud.at * k;
         g_units = units;
     }
     xr::request_rate(float(s.vr_rate ? s.vr_rate : low_spec(s) ? 72 : 0));
@@ -569,11 +866,13 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
         c.ok = i.aim.valid && i.grip.valid;
         if (!c.ok) continue;
         c.aim = from_quat(i.aim.q);
+        c.hold = from_quat(i.grip.q);
         c.pos = V3{i.aim.p[0], i.aim.p[1], i.aim.p[2]} * g_units;
         c.grip = V3{i.grip.p[0], i.grip.p[1], i.grip.p[2]} * g_units;
         c.trigger = i.trigger;
     }
     g_menu_open = menu_open;
+    g_cockpit = s.vr_cockpit;
     g_frames++; g_fps = f.fps;
 
     const ssne::VrGameState st = ssne::vr_game_state();
@@ -610,13 +909,15 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
 
     if (f.head.valid && g_need_height) { g_anchor.y = g_head.y; g_need_height = false; }
     if (f.head.valid && (g_need_anchor || !g_playing)) {
-        if (g_need_anchor && g_vehicle) g_vehicle_head = yaw_of(g_head_r);
+        if (g_need_anchor && g_vehicle) { g_vehicle_head = yaw_of(g_head_r); g_seat_anchor = g_head; }
         g_anchor.x = g_head.x; g_anchor.z = g_head.z;
         g_need_anchor = false;
         g_sent_x = g_sent_z = 0;
     }
     if (g_vehicle && g_playing) g_yaw = wrap(yaw_of(get(g_tag.cam).r) - g_vehicle_head);
 
+    g_time += dt;
+    steer_by_hand(f.input, menu_open ? 1.f : dt);
     game_input(f, s, st, menu_open);
 
     // Vibration: shots and hits.
@@ -625,7 +926,7 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
             xr::haptic(main_hand(s), .35f * s.vr_haptics, .05f);
             if (st.dual) xr::haptic(1 - main_hand(s), .35f * s.vr_haptics, .05f);
         }
-        if (st.health < g_health - .5f) for (int h = 0; h < 2; h++) xr::haptic(h, .55f * s.vr_haptics, .12f);
+        if (st.health < g_health - .5f) for (int h = 0; h < 2; h++) xr::haptic(h, .55f * s.vr_haptics_hit, .12f);
     }
     g_shots = st.shots; g_health = st.health; g_stats_known = true;
 
@@ -652,7 +953,7 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
         ssne::VrGameInput::Hand& o = in.hand[h];
         o.valid = g_playing && !g_vehicle && g_hand[h].ok;
         if (!o.valid) continue;
-        const M3 r = w.r * (g_hand[h].aim * tilt_x(s.vr_gun_pitch * kPi / 180));
+        const M3 r = w.r * gun_aim(h, st.weapon, h != mh, s);
         const V3 p = w.r * (muzzle_of(h, st.weapon, h != mh, s) - g_anchor) - V3{0, g_tag.bob, 0};
         const V3 c[3] = {r.x, r.y, r.z};
         for (int i = 0; i < 3; i++) { o.rot[i] = c[i].x; o.rot[3 + i] = c[i].y; o.rot[6 + i] = c[i].z; }
@@ -706,7 +1007,7 @@ bool pointer(float& u, float& v, bool& pressed) {
     const V3 p = transpose(r) * (metres(g_hand[hand].pos) - at), d = transpose(r) * (g_hand[hand].aim.z * -1.f);
     pressed = g_hand[hand].trigger > .5f;
     if (d.z > -.05f || p.z <= 0) return false;
-    const float t = -p.z / d.z, w = 2.2f, h = w * 9 / 16;
+    const float t = -p.z / d.z, w = g_menu_size, h = w * 9 / 16;
     u = (p.x + d.x * t) / w + .5f;
     v = .5f - (p.y + d.y * t) / h;
     return u >= -.02f && u <= 1.02f && v >= -.02f && v <= 1.02f;
@@ -720,11 +1021,24 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
         const ssne::VrGameState st = ssne::vr_game_state();
         const Rigid w = world_from_tracking(), scene = inverse(w) * get(g_tag.cam);
         xr::Target t;
+        bool hud_quad = false;
         if (g_playing && ssne::vkr_has_frame()) {
+            // (first: the wrists show parts of it)
+            if (s.vr_hud && !g_wheel.open && xr::acquire(xr::HUD, 1280, 960, t)) {
+                ssne::VkrPanel p;
+                p.w = t.w; p.h = t.h;
+                p.dst = t.image; p.dst_view = t.view; p.dst_format = t.format;
+                p.visor = false;
+                if (s.vr_hud_wrist) memcpy(p.skip, kHudParts, sizeof(p.skip));
+                ssne::vkr_draw_panel(p);
+                const M3 r = turn_y(g_hud.yaw) * tilt_x(g_hud.pitch);
+                hud_quad = true; quads.push_back({xr::HUD, pose_of(r, g_hud.at + r * V3{0, 0, -s.vr_hud_distance * g_units}), s.vr_hud_distance * .7f, s.vr_hud_distance * .525f});
+            }
             const xr::Size rec = xr::recommended();
             static const float dev = getenv("SSNE_VR_EYE_SCALE") ? float(atof(getenv("SSNE_VR_EYE_SCALE"))) : 1.f;  // development (simulated headsets)
             const float k = std::clamp(s.vr_resolution / 100.f, .3f, 2.f) * (low_spec(s) ? .75f : 1.f) * dev;
             const int ew = std::max(64, int(float(rec.w) * k) & ~7), eh = std::max(64, int(float(rec.h) * k) & ~7);
+            const ssne::VkrEyes::Lens scope = draw_scope(scene, s);
             if (xr::acquire(xr::EYES, ew, eh, t)) {
                 ssne::VkrEyes e;
                 e.w = ew; e.h = eh;
@@ -738,6 +1052,18 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
                     if (g.z < -.1f) { e.gaze[i][0] = g.x / -g.z; e.gaze[i][1] = g.y / -g.z; }
                 }
                 put(scene, e.scene);
+                e.inner *= float(s.vr_foveation_size) / 100; e.outer *= float(s.vr_foveation_size) / 100;
+                std::vector<ssne::VkrQuad> wq;
+                const Rigid view = inverse(scene);
+                auto laser = [&](ssne::VkrEyes::Laser& l, V3 from, V3 dir) {
+                    const V3 p = view * from, d = view.r * dir;
+                    const float at[3] = {p.x, p.y, p.z}, to[3] = {d.x, d.y, d.z}, reach = float(s.vr_laser_length) * g_units;
+                    l.on = true;
+                    l.pos[0] = from.x; l.pos[1] = from.y; l.pos[2] = from.z;
+                    l.dir[0] = dir.x; l.dir[1] = dir.y; l.dir[2] = dir.z;
+                    l.length = ssne::vkr_trace(at, to, reach);
+                    l.hit = l.length < reach;
+                };
                 const int mh = main_hand(s);
                 e.main_hand = mh;
                 e.weapon = !g_vehicle && g_tag.weapon >= 0 && g_hand[mh].ok;
@@ -745,12 +1071,23 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
                     const int from = g_hand[h].ok ? h : mh;
                     put(gun_matrix(from, g_tag.weapon, h != mh, s), e.gun[h]);
                     const bool holds = h == mh || g_tag.dual;
-                    e.laser[h].on = s.vr_laser && e.weapon && holds && g_hand[h].ok && !g_wheel.open && !g_menu_open && !g_scope && g_tag.weapon != 0;
-                    const V3 p = muzzle_of(from, g_tag.weapon, h != mh, s), d = (g_hand[from].aim * tilt_x(s.vr_gun_pitch * kPi / 180)).z * -1.f;
-                    e.laser[h].pos[0] = p.x; e.laser[h].pos[1] = p.y; e.laser[h].pos[2] = p.z;
-                    e.laser[h].dir[0] = d.x; e.laser[h].dir[1] = d.y; e.laser[h].dir[2] = d.z;
+                    if (s.vr_laser && e.weapon && holds && g_hand[h].ok && !(g_wheel.open && g_wheel.hand == h) && !g_menu_open && !g_scope && g_tag.weapon != 0)
+                        laser(e.laser[h], muzzle_of(from, g_tag.weapon, h != mh, s), gun_aim(from, g_tag.weapon, h != mh, s).z * -1.f);
+                    if (s.vr_ammo_screens && e.weapon && holds && g_hand[h].ok && !g_scope) readout_quads(wq, h, h != mh, st, s);
                 }
-                std::vector<ssne::VkrQuad> wq;
+                e.lens = scope;
+                std::vector<ssne::VkrMesh> meshes;
+                if (seated() && cabin::load()) {
+                    const Rigid to = inverse(seat_from_tracking());
+                    cabin_meshes(meshes, st);
+                    const V3 sun = to.r * norm({.25f, .8f, -.55f});
+                    e.sun[0] = sun.x; e.sun[1] = sun.y; e.sun[2] = sun.z;
+                    // The jeep's guns fire straight ahead. (The submarine has its own sights.)
+                    if (s.vr_laser && g_tag.vehicle_kind == 1 && !g_menu_open)
+                        for (int h = 0; h < 2; h++) laser(e.laser[h], to * V3{h ? 1.6f : -1.6f, 1.5f, -1.25f}, to.r.z * -1.f);
+                }
+                e.meshes = meshes.data(); e.nmeshes = int(meshes.size());
+                if (hud_quad && s.vr_hud_wrist && !g_menu_open) wrist_quads(wq, s);
                 if (g_wheel.open) wheel_quads(wq, st);
                 e.quads = wq.data(); e.nquads = int(wq.size());
                 e.msaa = low_spec(s) ? std::min(2, s.vr_msaa) : s.vr_msaa;
@@ -759,38 +1096,6 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
                 ssne::vkr_draw_eyes(e);
                 eyes = true;
             }
-            if (s.vr_hud && !g_wheel.open && xr::acquire(xr::HUD, 1280, 960, t)) {
-                ssne::VkrPanel p;
-                p.w = t.w; p.h = t.h;
-                p.dst = t.image; p.dst_view = t.view; p.dst_format = t.format;
-                p.visor = false;
-                ssne::vkr_draw_panel(p);
-                const M3 r = turn_y(g_hud.yaw) * tilt_x(g_hud.pitch);
-                quads.push_back({xr::HUD, pose_of(r, g_hud.at + r * V3{0, 0, -s.vr_hud_distance * g_units}), s.vr_hud_distance * .7f, s.vr_hud_distance * .525f});
-            }
-            const int mh = main_hand(s);
-            const Rigid gun = gun_matrix(mh, g_tag.weapon, false, s);
-            const M3 aim = g_hand[mh].aim * tilt_x(s.vr_gun_pitch * kPi / 180);
-            const V3 lens = gun * kScopeLens;
-            {   // the scope is at the eye: near the head and roughly in line with it (a little slack to stay)
-                const V3 to = metres(lens - g_head);
-                const float d = len(to), in_line = d > .01f ? dot(norm(to), aim.z * -1.f) : 1.f;
-                g_scope = g_tag.weapon == kSniper && g_hand[mh].ok && !g_vehicle && !g_wheel.open && d < (g_scope ? .55f : .45f) && in_line > (g_scope ? .7f : .8f);
-            }
-            if (g_scope && xr::acquire(xr::SCOPE, 1024, 1024, t)) {
-                // A round picture at the rifle's rear lens, seen along the barrel.
-                ssne::VkrPanel p;
-                p.scope = true;
-                p.w = t.w; p.h = t.h;
-                const float half = std::tan(40.f * kPi / 180 / std::clamp(s.vr_scope_zoom * kScopeSteps[g_scope_step], 1.5f, 24.f));
-                p.tan[0] = -half; p.tan[1] = half; p.tan[2] = half; p.tan[3] = -half;
-                const Rigid cam{aim, muzzle_of(mh, g_tag.weapon, false, s)};
-                put(inverse(cam) * scene, p.view);
-                p.crosshair = true;
-                p.dst = t.image; p.dst_view = t.view; p.dst_format = t.format;
-                ssne::vkr_draw_panel(p);
-                quads.push_back({xr::SCOPE, pose_of(aim, lens + aim * V3{0, .01f, .03f} * g_units), .1f, .1f});
-            }
         }
         if (canvas.view && xr::acquire(xr::PANEL, canvas.w, canvas.h, t)) {
             ssne::VkrBlit b{};
@@ -798,7 +1103,7 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
             b.x1 = float(t.w); b.y1 = float(t.h);
             b.uv[2] = b.uv[3] = 1; b.opaque = false;
             ssne::vkr_blit(b);
-            quads.push_back({xr::PANEL, g_panel_pose, 2.2f, 2.2f * 9 / 16});
+            quads.push_back({xr::PANEL, g_panel_pose, s.vr_menu_size, s.vr_menu_size * 9 / 16});
         }
     }
     gfx::flush();

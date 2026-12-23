@@ -426,6 +426,10 @@ VkPipeline fixed_pipeline(const FixedKey& k, const char* vs, const char* fs) {
     b.depth = k.depth; b.clamp = false; b.rate = k.rate;
     b.views = k.stereo ? 3 : 0;
     b.samples = k.samples;
+    if (k.mesh) {
+        b.stride = 16;
+        b.attrs = {{0, 0, VK_FORMAT_R16G16B16A16_SNORM, 0}, {1, 0, VK_FORMAT_R8G8B8A8_SNORM, 8}, {2, 0, VK_FORMAT_R8G8B8A8_UNORM, 12}};
+    }
     b.blend.colorWriteMask = k.mask;
     if (k.blend) {
         b.blend.blendEnable = VK_TRUE;

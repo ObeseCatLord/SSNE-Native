@@ -13,6 +13,8 @@ namespace ssne {
 struct VrFrameTag {
     bool valid = false;     // first-person gameplay of a single-player game: the frame can be shown in 3D
     bool vehicle = false;   // driving: the camera belongs to the vehicle
+    int vehicle_kind = 0;   // 1 jeep, 2 submarine, 0 another one
+    float body[12] = {};    // the vehicle (right, up, back) -> world
     bool zoomed = false;    // sniper rifle zoom (the frame itself isn't zoomed: the scope's picture is drawn separately)
     int weapon = -1;        // weapon in hand (0-11)
     bool dual = false;      // two guns out (Desert Hawks, Uzis)
