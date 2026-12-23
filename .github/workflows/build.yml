@@ -146,7 +146,7 @@ jobs:
         run: |
           curl -fsSL https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z -o mesa.7z
           7z x -y -omesa mesa.7z > /dev/null; ls mesa/x64 | head -50
-          curl -fsSL https://sdk.lunarg.com/sdk/download/1.3.296.0/windows/VulkanRT-1.3.296.0-Components.zip -o rt.zip
+          curl -fsSL https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip -o rt.zip
           7z e -y -ort rt.zip '*/x64/vulkan-1.dll' > /dev/null; cp rt/vulkan-1.dll tools-win/; cp rt/vulkan-1.dll .
       - name: Vulkan and VR pictures
         run: |

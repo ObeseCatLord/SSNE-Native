@@ -18,6 +18,9 @@ endif()
 # game code and only shows a status screen.
 set(SSNE_RECOMPILED_DIR "" CACHE PATH "Directory holding recompiled game code (funcs_*.cpp)")
 
+if(WIN32)
+  add_compile_definitions(NOMINMAX)  # (windows.h: no min / max macros)
+endif()
 if(MSVC)
   add_compile_options(/W3 /utf-8 /bigobj)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)

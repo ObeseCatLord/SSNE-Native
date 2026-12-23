@@ -16,4 +16,4 @@ cp "$EXE" "$T/game"; cd "$T"
 DISPLAY=:77 SSNE_VR_SHOTS=6 SSNE_SCREENSHOT=$OUT/window.bmp SSNE_SCREENSHOT_AT=9 timeout 60 ./game --vr || echo "exit $?"
 cp ssne.log "$OUT/"; find . -name 'vr_*.bmp' -exec cp {} "$OUT/" \;
 grep -E "ERROR|WARN" "$OUT/monado.log" | tail -n 30; cat ssne.log; ls -l "$OUT"
-grep -q "Vulkan" ssne.log; ! grep -q "No headset" ssne.log; test -s "$OUT/window.bmp"; ls "$OUT"/vr_*.bmp > /dev/null
+grep -q "Vulkan" ssne.log; if grep -q "No headset" ssne.log; then exit 1; fi; test -s "$OUT/window.bmp"; ls "$OUT"/vr_*.bmp > /dev/null
