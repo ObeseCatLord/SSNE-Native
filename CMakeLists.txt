@@ -51,12 +51,51 @@ set_target_properties(ssne-symbols PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_B
 add_library(ssne-runtime STATIC runtime/src/memory.cpp runtime/src/runtime.cpp runtime/src/hle.cpp
   runtime/src/hw.cpp runtime/src/audio.cpp runtime/src/exi.cpp runtime/src/scheduler.cpp runtime/src/gx/gx_fifo.cpp runtime/src/gx/gx_vertex.cpp
   runtime/src/gx/gx_texture.cpp runtime/src/gx/gx_raster.cpp runtime/src/gx/gx_gpu_record.cpp runtime/src/gx/gx_gpu.cpp
-  runtime/src/gx/gx_gpu_capture.cpp runtime/src/gx/gx_prompts.cpp runtime/src/savestate.cpp
+  runtime/src/gx/gx_gpu_capture.cpp runtime/src/gx/gx_shaders.cpp runtime/src/gx/gx_prompts.cpp runtime/src/savestate.cpp
   runtime/src/thread_util.cpp runtime/src/si.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(ssne-runtime PUBLIC Threads::Threads)
 target_include_directories(ssne-runtime PUBLIC runtime/include)
 target_link_libraries(ssne-runtime PUBLIC gc)
+
+# Vulkan renderer (and VR, which needs it). The driver is loaded at run time; the headers and the shader compiler come
+# from the system when it has them, else they are fetched.
+option(SSNE_VULKAN "Build the Vulkan renderer and VR support" ON)
+if(SSNE_VULKAN)
+  find_package(VulkanHeaders CONFIG QUIET)
+  find_package(glslang CONFIG QUIET)
+  include(FetchContent)
+  if(NOT VulkanHeaders_FOUND)
+    FetchContent_Declare(VulkanHeaders GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+                                       GIT_TAG v1.4.304 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(VulkanHeaders)
+  endif()
+  if(NOT glslang_FOUND)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS OFF)
+    FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+                                 GIT_TAG 15.1.0 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(glslang)
+  endif()
+  # OpenXR: headers only, the runtime's loader is opened at run time.
+  find_path(SSNE_OPENXR_INCLUDE openxr/openxr_loader_negotiation.h)
+  if(NOT SSNE_OPENXR_INCLUDE)
+    FetchContent_Declare(openxr_headers GIT_REPOSITORY https://github.com/KhronosGroup/OpenXR-SDK.git
+                                        GIT_TAG release-1.1.43 GIT_SHALLOW TRUE SOURCE_SUBDIR none)
+    FetchContent_MakeAvailable(openxr_headers)
+    set(SSNE_OPENXR_INCLUDE ${openxr_headers_SOURCE_DIR}/include CACHE PATH "" FORCE)
+  endif()
+  set(SSNE_GLSLANG glslang glslang-default-resource-limits)
+  if(glslang_FOUND)
+    set(SSNE_GLSLANG glslang::glslang glslang::glslang-default-resource-limits)
+  endif()
+  target_sources(ssne-runtime PRIVATE runtime/src/gx/gx_vk.cpp runtime/src/gx/gx_vk_core.cpp runtime/src/gx/gx_vk_shaders.cpp)
+  target_link_libraries(ssne-runtime PUBLIC Vulkan::Headers ${SSNE_GLSLANG} ${CMAKE_DL_LIBS})
+  target_compile_definitions(ssne-runtime PUBLIC SSNE_VULKAN=1)
+endif()
 
 # Profile-guided optimization of the runtime (clang). Only the runtime is instrumented / optimized: it is shipped
 # prebuilt, while the game code is compiled on the player's PC. tools/make_pgo_profile.sh trains
@@ -80,6 +119,11 @@ if(UNIX AND NOT APPLE)
   add_executable(gpu-replay tools/gpu_replay.cpp port/src/no_game_code.cpp)
   target_link_libraries(gpu-replay PRIVATE ssne-runtime ${CMAKE_DL_LIBS})
   set_target_properties(gpu-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+  if(SSNE_VULKAN)  # the same for the Vulkan renderer, with the views of a simulated headset
+    add_executable(vk-replay tools/vk_replay.cpp port/src/no_game_code.cpp)
+    target_link_libraries(vk-replay PRIVATE ssne-runtime)
+    set_target_properties(vk-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+  endif()
 endif()
 
 # ---------------------------------------------------------------- third-party (fetched)
@@ -107,6 +151,11 @@ if(SSNE_BUILD_LAUNCHER OR SSNE_BUILD_PORT)
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
   target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
   target_link_libraries(imgui PUBLIC SDL2::SDL2-static OpenGL::GL)
+  if(SSNE_VULKAN)  # the port's window (function pointers come from the renderer)
+    target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+    target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    target_link_libraries(imgui PUBLIC Vulkan::Headers)
+  endif()
 endif()
 
 if(SSNE_BUILD_LAUNCHER)
@@ -133,7 +182,8 @@ if(SSNE_BUILD_LAUNCHER)
 endif()
 
 if(SSNE_BUILD_PORT)
-  set(PORT_SOURCES port/src/main.cpp port/src/settings.cpp port/src/settings_menu.cpp port/src/png_write.cpp)
+  set(PORT_SOURCES port/src/main.cpp port/src/settings.cpp port/src/settings_menu.cpp port/src/png_write.cpp
+    port/src/video.cpp port/src/xr.cpp port/src/vr.cpp)
   if(SSNE_RECOMPILED_DIR)
     file(GLOB RECOMPILED_SOURCES CONFIGURE_DEPENDS ${SSNE_RECOMPILED_DIR}/*.cpp)
     list(APPEND PORT_SOURCES ${RECOMPILED_SOURCES})
@@ -154,6 +204,9 @@ if(SSNE_BUILD_PORT)
     set_target_properties(ssne-headless PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
   endif()
   target_link_libraries(ssne-port PRIVATE ssne-runtime imgui SDL2::SDL2main)
+  if(SSNE_VULKAN)
+    target_include_directories(ssne-port PRIVATE ${SSNE_OPENXR_INCLUDE})
+  endif()
   set_target_properties(ssne-port PROPERTIES OUTPUT_NAME "SSNE-Native-Game")
   if(WIN32)
     target_link_libraries(ssne-port PRIVATE winmm)

@@ -12,7 +12,7 @@ WHAT IS DIFFERENT FROM WINDOWS
   - Print Screen is usually taken by the desktop for its own screenshot tool; Shift+F12 always works in the game.
 
 REQUIREMENTS
-  64-bit x86 Linux with X11 or Wayland; a GPU with OpenGL 3.3; about 3 GB of free disk space.
+  64-bit x86 Linux with X11 or Wayland; a GPU with Vulkan 1.3 or OpenGL 3.3 (VR needs Vulkan); about 3 GB of free disk space.
   A C++20 compiler:            Arch: sudo pacman -S clang        Debian/Ubuntu: sudo apt install clang
                                Fedora: sudo dnf install clang     (or g++ / gcc-c++)
   Your own legally obtained Serious Sam: Next Encounter for GameCube (USA G3BE9G, or Europe G3BP9G), dumped from a

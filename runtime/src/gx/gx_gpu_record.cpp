@@ -333,6 +333,7 @@ void submit_frame() {
     if (!R->cur) return;
     R->cur->seq = ++g_frame_seq;
     R->cur->wide = widescreen_frame_factor();
+    R->cur->vr = vr_take_frame_tag(g.bp[kVrTagRegister]);
     gpu_capture_frame(*R->cur);
     R->state_index = ~0u;
     std::unique_lock<std::mutex> lk(g_q_mutex);
@@ -362,6 +363,8 @@ void refresh_state() {
         build_cfg(st.cfg);  // clears cfg (padding included); vp and cull follow it without padding
         for (int i = 0; i < 6; i++) st.vp[i] = xfr_f(0x1A + i);
         st.cull = (g.bp[0x00] >> 14) & 3;
+        for (int i = 0; i < 6; i++) st.proj[i] = xfr_f(0x20 + i);
+        st.ortho = g.xf_reg[0x26] & 1;
         g_cfg_dirty = false;
         R->state_index = ~0u;
     }
@@ -373,6 +376,8 @@ void refresh_state() {
         build_cfg(fresh.cfg);
         for (int i = 0; i < 6; i++) fresh.vp[i] = xfr_f(0x1A + i);
         fresh.cull = (g.bp[0x00] >> 14) & 3;
+        for (int i = 0; i < 6; i++) fresh.proj[i] = xfr_f(0x20 + i);
+        fresh.ortho = g.xf_reg[0x26] & 1;
         if (memcmp(&fresh, &st, offsetof(GpuState, vcfg)) && bad++ < 10)
             fprintf(stderr, "[gpu] stale draw state (draw %llu)\n", (unsigned long long)checked);
         if ((++checked & 0x3FFFF) == 0)
@@ -690,6 +695,7 @@ void gpu_recycle_frame(std::unique_ptr<GpuFrame> f) {
     f->kept.clear();
     f->seq = 0;
     f->wide = 1.0f;
+    f->vr = VrFrameTag{};
     std::lock_guard<std::mutex> lk(g_pool_mutex);
     if (g_pool.size() < 4) g_pool.push_back(std::move(f));
 }

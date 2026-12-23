@@ -7,7 +7,7 @@
 #endif
 #include <SDL_opengl.h>
 #include <imgui.h>
-#include <imgui_impl_opengl3.h>
+#include <imgui_impl_opengl3.h>  // the OpenGL window's drawing
 #include <imgui_impl_sdl2.h>
 
 #include <algorithm>
@@ -38,7 +38,14 @@
 #include "ssne/thread_util.h"
 #include "settings.h"
 #include "settings_menu.h"
+#include "video.h"
+#ifdef SSNE_VULKAN
+#include "vr.h"
+#include "xr.h"
+#endif
 #include "png_write.h"
+
+namespace gfx = port::gfx;
 
 namespace {
 
@@ -136,7 +143,7 @@ void watchdog() {
         stuck++;
         if (stuck == 5 || (stuck > 5 && stuck % 30 == 0)) {
             std::string msg = "[watchdog] main loop stuck for " + std::to_string(stuck) + " s in: " + g_loop_phase.load();
-            if (g_gpu) msg += " | renderer: " + ssne::gpu_renderer_phase();
+            if (g_gpu) msg += " | renderer: " + gfx::phase();
             log_line(msg);
         }
     }
@@ -156,14 +163,14 @@ float aspect_factor(SDL_Window* win) {
     float f = kAspects[std::clamp(g_set.aspect, 0, kAspectCount - 1)].factor;
     if (f > 0) return f;
     int w = 0, h = 0;
-    if (win) SDL_GL_GetDrawableSize(win, &w, &h);
+    if (win) gfx::drawable_size(win, &w, &h);
     if (w <= 0 || h <= 0) return 4.0f / 3.0f;
     return std::clamp(float(w) / float(h) / (4.0f / 3.0f), 1.0f, 8.0f / 3.0f);
 }
 // Frame rate limit (F10 cycles these; the menu also offers 165 and 240): 60 = the game's own pacing.
 const int kFpsModes[] = {60, 120, 144, 0};
 std::string fps_mode_name(int v) { return v == 0 ? std::string("unlimited") : std::to_string(v); }
-bool have_game_image() { return g_gpu ? ssne::gpu_renderer_output().texture != 0 : g_tex != 0; }
+bool have_game_image() { return g_gpu ? gfx::output().valid : g_tex != 0; }
 
 // ---------------------------------------------------------------- automatic internal resolution (scale = 0)
 // Starts at the scale that fits the window (the GameCube image is ~448 lines), then follows the measured GPU time:
@@ -181,8 +188,8 @@ struct AutoScale {
 // Height of the game image in the window, in pixels (4:3, or wider in widescreen gameplay).
 double shown_height(SDL_Window* win) {
     int w = 0, h = 0;
-    SDL_GL_GetDrawableSize(win, &w, &h);
-    float wide = g_gpu ? std::max(1.f, ssne::gpu_renderer_output().wide) : 1.f;
+    gfx::drawable_size(win, &w, &h);
+    float wide = g_gpu ? std::max(1.f, gfx::output().wide) : 1.f;
     return std::min(double(h), double(w) / (4.0 / 3.0 * wide));
 }
 
@@ -205,7 +212,7 @@ void update_auto_scale(SDL_Window* win) {
     if (!g_gpu) return;
     double ms = 0;
     int frames = 0;
-    g_auto.measurable = ssne::gpu_renderer_take_gpu_time(ms, frames);
+    g_auto.measurable = gfx::take_gpu_time(ms, frames);
     g_auto.acc_ms += ms;
     g_auto.acc_frames += frames;
     uint32_t now = SDL_GetTicks();
@@ -242,20 +249,21 @@ void update_auto_scale(SDL_Window* win) {
     }
     if (g_set.scale < 0) {  // native: follows the window (and the image's width: 4:3 front end, widescreen gameplay)
         int nh = native_height(win);
-        if (ssne::gpu_renderer_native() != nh) ssne::gpu_renderer_set_native(nh);
-    } else if (ssne::gpu_renderer_native() || ssne::gpu_renderer_scale() != g_auto.cur) {
-        ssne::gpu_renderer_set_scale(g_auto.cur);
+        if (gfx::native() != nh) gfx::set_native(nh);
+    } else if (gfx::native() || gfx::scale() != g_auto.cur) {
+        gfx::set_scale(g_auto.cur);
     }
 }
 
 void draw_game_view() {
     GLuint tex = g_tex, fill = 0;
-    if (g_gpu) { auto o = ssne::gpu_renderer_output(); tex = o.texture; fill = o.fill; }
+    if (gfx::vulkan()) return;  // (gfx::compose)
+    if (g_gpu) { auto o = gfx::output(); tex = o.gl_texture; fill = o.gl_fill; }
     if (!tex) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     // The GameCube image is 4:3 regardless of the EFB height (640x448/480 -> 4:3 on a TV); widescreen gameplay
     // frames are rendered wider and shown at 4:3 x factor (menus and cutscenes stay 4:3, pillarboxed).
-    float factor = g_gpu ? ssne::gpu_renderer_output().wide : ssne::widescreen_frame_factor();
+    float factor = g_gpu ? gfx::output().wide : ssne::widescreen_frame_factor();
     float W = vp->Size.x, H = vp->Size.y, aspect = 4.f / 3.f * std::max(1.f, factor);
     float w = W, h = W / aspect;
     if (h > H) { h = H; w = H * aspect; }
@@ -277,7 +285,7 @@ float g_ui_scale = 0;
 void update_ui_scale(SDL_Window* win) {
     int ww, wh, dw, dh;
     SDL_GetWindowSize(win, &ww, &wh);
-    SDL_GL_GetDrawableSize(win, &dw, &dh);
+    gfx::drawable_size(win, &dw, &dh);
     float s = ww > 0 ? std::clamp(std::round(float(dw) / ww * 4) / 4, 1.f, 3.f) : 1.f;
     if (s == g_ui_scale) return;
     bool rebuild = g_ui_scale != 0;
@@ -288,7 +296,7 @@ void update_ui_scale(SDL_Window* win) {
     cfg.SizePixels = std::round(13 * s);
     io.Fonts->AddFontDefault(&cfg);
     io.FontGlobalScale = 13 / cfg.SizePixels;
-    if (rebuild) { ImGui_ImplOpenGL3_DestroyFontsTexture(); ImGui_ImplOpenGL3_CreateFontsTexture(); }
+    if (rebuild) gfx::ui_rebuild_fonts();
 }
 
 // ---------------------------------------------------------------- input
@@ -566,10 +574,29 @@ SDL_Scancode menu_fallback_key(int act) {
     return key;
 }
 
+#ifdef SSNE_VULKAN
+bool g_vr_live = false;  // the headset runs the loop
+#else
+constexpr bool g_vr_live = false;
+#endif
+
 void update_prompts() {
     uint8_t menu[7] = {}, control[7] = {};
     static const int kSlots[7] = {port::ACT_A, port::ACT_B, port::ACT_X, port::ACT_Y, port::ACT_Z, port::ACT_L, port::ACT_R};
     std::string style = g_set.prompts;
+#ifdef SSNE_VULKAN
+    if (g_vr_live && style == "auto") {  // in the headset: triggers RT / LT, grips RB / LB, and the controller's own face buttons
+        const std::string& c = port::xr::controller();
+        auto is = [&](const char* n) { return c.find(n) != std::string::npos; };
+        const bool index = is("index"), frame = is("frame"), faces = !index && !is("vive_controller") && !is("motion_controller") && !is("odyssey") && !is("simple");
+        const uint8_t fire = g_set.vr_left_handed ? ssne::XB_LT : ssne::XB_RT, other = g_set.vr_left_handed ? ssne::XB_RT : ssne::XB_LT;
+        const uint8_t use = index ? ssne::XB_B : faces ? ssne::XB_A : ssne::XB_MENU, wheel = faces ? ssne::XB_B : ssne::GLYPH_GC;
+        const uint8_t m[7] = {fire, ssne::XB_LB, uint8_t(frame ? ssne::GLYPH_DPAD_LEFT : faces ? ssne::XB_Y : ssne::GLYPH_GC), wheel, uint8_t(frame ? ssne::XB_Y : ssne::GLYPH_GC), ssne::XB_LB, fire};
+        const uint8_t g[7] = {use, other, ssne::XB_RS, ssne::XB_RS, uint8_t(frame ? ssne::XB_Y : wheel), ssne::XB_RB, fire};
+        ssne::set_button_prompts(m, g);
+        return;
+    }
+#endif
     if (style == "auto") {
         style = "keyboard";
         if (g_last_pad && g_input_pad) {
@@ -768,6 +795,18 @@ void update_input(float dt) {
     }
     for (int i = 0; i < kPadSlots; i++)
         if (g_pads[i] && slot_player(i) >= 0) pad_input(g_pads[i], players[slot_player(i)], control, held_pad_jump[i]);
+#ifdef SSNE_VULKAN
+    if (g_vr_live) {  // the headset's controllers play player 1
+        const port::vr::Pad& v = port::vr::pad();
+        PlayerInput& me = players[0];
+        auto press = [&](int a, bool on) { if (on) me.act[a] = 1; };
+        press(port::ACT_A, v.a); press(port::ACT_B, v.b); press(port::ACT_L, v.l); press(port::ACT_R, v.r);
+        press(port::ACT_START, v.start); press(port::ACT_Z, v.z);
+        press(port::ACT_X, v.x); press(port::ACT_Y, v.y);
+        press(port::ACT_DPAD_UP, v.up); press(port::ACT_DPAD_DOWN, v.down); press(port::ACT_DPAD_LEFT, v.left); press(port::ACT_DPAD_RIGHT, v.right);
+        me.lx += v.lx; me.ly += v.ly; me.cx += v.cx; me.cy += v.cy;
+    }
+#endif
     kbm.ly += act[port::ACT_MOVE_UP] - act[port::ACT_MOVE_DOWN];
     // Vehicles steer with the C-stick (the main stick's X does nothing there): the strafe keys steer while driving.
     (ssne::player_in_vehicle() ? kbm.cx : kbm.lx) += act[port::ACT_MOVE_RIGHT] - act[port::ACT_MOVE_LEFT];
@@ -904,7 +943,7 @@ void toast(const std::string& s);
 void take_screenshot(const std::string& base_dir) {
     std::vector<uint32_t> px;
     int w = 0, h = 0;
-    if (g_gpu) { if (!ssne::gpu_renderer_read_output(px, w, h)) px.clear(); }
+    if (g_gpu) { if (!gfx::read_output(px, w, h)) px.clear(); }
     else if (!g_pixels.empty()) { px = g_pixels; w = g_tex_w; h = g_tex_h; }
     if (px.empty() || w <= 0 || h <= 0) { toast("No game image to capture yet"); return; }
     std::time_t t = std::time(nullptr);
@@ -982,7 +1021,7 @@ void request_state(bool save, int slot) {
 void save_thumbnail(int slot) {
     std::vector<uint32_t> px;
     int w = 0, h = 0;
-    if (g_gpu) { if (!ssne::gpu_renderer_read_output(px, w, h)) return; }
+    if (g_gpu) { if (!gfx::read_output(px, w, h)) return; }
     else { px = g_pixels; w = g_tex_w; h = g_tex_h; }
     if (w <= 0 || h <= 0 || px.size() < size_t(w) * h) return;
     int tw = 192, th = std::max(1, h * tw / w);
@@ -1014,7 +1053,7 @@ void handle_state_result() {
 
 // Menu: slot dates and thumbnails (textures reloaded when the file changes).
 void fill_state_slots(port::MenuInfo& mi) {
-    static GLuint tex[5] = {};
+    static uint64_t tex[5] = {};
     static std::filesystem::file_time_type stamp[5];
     mi.states_available = g_ssne_has_game_code && have_game_image();
     mi.cheats_available = ssne::cheats_available();
@@ -1036,13 +1075,9 @@ void fill_state_slots(port::MenuInfo& mi) {
             SDL_Surface* rgba = bmp ? SDL_ConvertSurfaceFormat(bmp, SDL_PIXELFORMAT_ABGR8888, 0) : nullptr;
             if (bmp) SDL_FreeSurface(bmp);
             if (!rgba) { sl.tex = 0; continue; }
-            if (!tex[i]) glGenTextures(1, &tex[i]);
-            glBindTexture(GL_TEXTURE_2D, tex[i]);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, rgba->pitch / 4);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rgba->w, rgba->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba->pixels);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            std::vector<uint32_t> px(size_t(rgba->w) * size_t(rgba->h));
+            for (int y = 0; y < rgba->h; y++) memcpy(&px[size_t(y) * size_t(rgba->w)], (const uint8_t*)rgba->pixels + size_t(y) * size_t(rgba->pitch), size_t(rgba->w) * 4);
+            gfx::ui_texture(tex[i], rgba->w, rgba->h, px.data());
             sl.w = rgba->w; sl.h = rgba->h;
             SDL_FreeSurface(rgba);
             stamp[i] = t;
@@ -1081,7 +1116,7 @@ void draw_overlay(const std::string& data_dir, float dt) {
         fps_timer = 0;
     }
 
-    if (g_set.top_bar == 1) {  // frame rate only
+    if (g_set.top_bar == 1 && !g_vr_live) {  // frame rate only
         ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.45f);
         ImGui::Begin("##fpsonly", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
@@ -1089,7 +1124,7 @@ void draw_overlay(const std::string& data_dir, float dt) {
         ImGui::Text("%.0f fps%s%s", fps, ssne::cheats_active() ? "  [cheats]" : "", ssne::paused() ? "  [paused]" : "");
         ImGui::End();
     }
-    if (g_set.top_bar == 2) {
+    if (g_set.top_bar == 2 && !g_vr_live) {
         ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.45f);
         ImGui::Begin("##fps", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
@@ -1103,7 +1138,7 @@ void draw_overlay(const std::string& data_dir, float dt) {
         ImGui::End();
     }
     int sh_done = 0, sh_total = 0;  // issue #18: the first start's lower frame rate explained while shaders compile
-    if (g_gpu && g_set.shader_notice && have_game_image() && ssne::gpu_renderer_shader_progress(sh_done, sh_total)) {
+    if (g_gpu && g_set.shader_notice && have_game_image() && gfx::shader_progress(sh_done, sh_total)) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - 12, vp->Pos.y + vp->Size.y - 12), ImGuiCond_Always, ImVec2(1, 1));
         ImGui::SetNextWindowBgAlpha(0.6f);
@@ -1145,10 +1180,10 @@ void draw_overlay(const std::string& data_dir, float dt) {
                         ssne::audio_buffered() * 1000 / std::max(1u, ssne::audio_rate()), (unsigned long long)au.underruns);
         }
         if (g_gpu) {
-            auto gs = ssne::gpu_renderer_stats();
-            auto o = ssne::gpu_renderer_output();
+            auto gs = gfx::stats();
+            auto o = gfx::output();
             ImGui::Text("Renderer: GPU %dx (%dx%d, F6/F7 to change) | %s | %.1f ms/frame, %llu draws, %llu shaders",
-                        ssne::gpu_renderer_scale(), o.w, o.h, ssne::gpu_renderer_info().c_str(), gs.frame_ms,
+                        gfx::scale(), o.w, o.h, gfx::info().c_str(), gs.frame_ms,
                         (unsigned long long)gs.draws, (unsigned long long)gs.programs);
         } else {
             ImGui::Text("Renderer: software (CPU)");
@@ -1196,13 +1231,13 @@ void apply_settings(SDL_Window* win) {
     apply_split(win);
     update_ports();
     ssne::set_hud_edges(g_set.hud_edges);
-    ssne::gpu_renderer_set_side_fill(g_set.side_fill);
+    gfx::set_side_fill(g_set.side_fill);
     {
         const std::string& aa = g_set.antialiasing;
         int msaa = aa == "msaa2" ? 2 : aa == "msaa4" ? 4 : aa == "msaa8" ? 8 : 1;
-        ssne::gpu_renderer_set_antialiasing(msaa, aa == "fxaa", aa != "off");
+        gfx::set_antialiasing(msaa, aa == "fxaa", aa != "off");
     }
-    ssne::gpu_renderer_set_anisotropy(g_set.anisotropy);
+    gfx::set_anisotropy(g_set.anisotropy);
     ssne::set_frame_limit(g_set.fps_limit);
     ssne::set_fov(float(g_set.fov));
     ssne::set_skip_intros(g_set.skip_intros);
@@ -1211,7 +1246,7 @@ void apply_settings(SDL_Window* win) {
     ssne::audio_set_hq(g_set.audio_hq);
     ssne::audio_set_mix(g_set.music_volume, g_set.sfx_volume);
     if (win) {
-        SDL_GL_SetSwapInterval(g_set.vsync ? 1 : 0);
+        if (!gfx::vulkan()) SDL_GL_SetSwapInterval(g_set.vsync ? 1 : 0);
         bool fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP;
         // Monitor choice: fullscreen goes to the display the window is on, so move the window there first.
         static int applied_display = -2;
@@ -1223,8 +1258,8 @@ void apply_settings(SDL_Window* win) {
             SDL_SetWindowPosition(win, int(SDL_WINDOWPOS_CENTERED_DISPLAY(want)), int(SDL_WINDOWPOS_CENTERED_DISPLAY(want)));
         }
         if (fs != g_set.fullscreen) SDL_SetWindowFullscreen(win, g_set.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-        if (g_gpu && g_set.scale > 0 && (ssne::gpu_renderer_native() || ssne::gpu_renderer_scale() != g_set.scale))
-            ssne::gpu_renderer_set_scale(g_set.scale);
+        if (g_gpu && g_set.scale > 0 && (gfx::native() || gfx::scale() != g_set.scale))
+            gfx::set_scale(g_set.scale);
     }
 }
 
@@ -1254,6 +1289,8 @@ int main(int argc, char** argv) {
         else if (a == "--fullscreen") g_set.fullscreen = true;
         else if (a == "--volume" && i + 1 < argc) g_set.volume = std::clamp(atoi(argv[++i]), 0, 200);
         else if (a == "--mute") g_set.muted = true;
+        else if (a == "--vr") g_set.vr = true;
+        else if (a == "--no-vr") g_set.vr = false;
         else if (a == "--memcard" && i + 1 < argc) memcard = argv[++i];
         else if (a == "--no-memcard") memcard = "-";
         else if (a == "--renderer" && i + 1 < argc) g_set.renderer = argv[++i];
@@ -1323,49 +1360,113 @@ int main(int argc, char** argv) {
     attach_virtual_pads();  // development (SSNE_VIRTUAL_PADS)
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)  // no audio device: play silently
         log_line(std::string("[audio] audio unavailable: ") + SDL_GetError());
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     int wx, wy, ww, wh;
     initial_window_geometry(wx, wy, ww, wh);
-    SDL_Window* win = SDL_CreateWindow("Serious Sam: Next Encounter Native", wx, wy, ww, wh,
-                                       SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                           (g_set.win_max ? SDL_WINDOW_MAXIMIZED : 0));
-    SDL_GLContext gl = SDL_GL_CreateContext(win);
-    bool core = gl != nullptr;
-    if (!gl) {  // no GL 3.3 core: fall back to a basic context and the software renderer
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        gl = SDL_GL_CreateContext(win);
-        std::string have = "none";
-        if (gl) {
-            const char* v = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-            const char* r = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
-            have = std::string(v ? v : "?") + " on " + (r ? r : "?");
-        }
-        log_line("[gpu] OpenGL 3.3 core not available (driver offers " + have + "); using the software renderer. "
-                 "Updating the graphics driver usually fixes this.");
-    }
-    if (!gl) { fprintf(stderr, "SDL_GL_CreateContext failed: %s\n", SDL_GetError()); return 1; }
-    if (core && g_set.renderer != "software") {
+    SDL_Window* win = nullptr;
+    SDL_GLContext gl = nullptr;
+    bool core = false;
+    auto make_window = [&](uint32_t kind) {
+        win = SDL_CreateWindow("Serious Sam: Next Encounter Native", wx, wy, ww, wh,
+                               kind | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (g_set.win_max ? SDL_WINDOW_MAXIMIZED : 0));
+        return win != nullptr;
+    };
+    auto log_gpu = [&](int start_scale) {
+        log_line("[gpu] " + gfx::info() + ", internal resolution " +
+                 (g_set.scale < 0 ? "native (" + std::to_string(native_height(win)) + " lines)"
+                                  : std::to_string(start_scale) + "x" + (g_set.scale ? "" : " (automatic)")));
+    };
+#ifdef SSNE_VULKAN
+    std::string vr_status = "Off.";
+    if (g_set.renderer == "gpu" || g_set.renderer == "vulkan" || (g_set.vr && g_set.renderer != "software")) {
+        ssne::VkrInit init;
+        init.cache_dir = base_dir + "shadercache";
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(init.cache_dir), ec);
+        if (ec) init.cache_dir.clear();
         std::string err;
-        {
-            std::string dir = base_dir + "shadercache";
-            std::error_code ec;
-            std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
-            if (!ec) ssne::gpu_renderer_set_shader_cache(dir);
+        ssne::VkrInit with_xr = init;
+        bool headset = false;
+        if (g_set.vr) {  // (the headset decides which graphics card is used, so it comes first)
+            bool waiting = false;
+            headset = port::xr::create(with_xr, waiting, err);
+            for (int tries = 0; !headset && waiting && tries < 20; tries++) {  // SteamVR is starting
+                if (tries == 0) log_line("[vr] waiting for the headset (" + err + ")");
+                SDL_PumpEvents();
+                SDL_Delay(500);
+                headset = port::xr::create(with_xr, waiting, err);
+            }
+            if (!headset) { vr_status = "No headset: " + err; log_line("[vr] " + vr_status + "; playing in the window"); }
         }
-        int start_scale = g_set.scale > 0 ? g_set.scale : fit_scale(win);
-        if (ssne::gpu_renderer_init(SDL_GL_GetProcAddress, start_scale, err)) {
+        bool ok = false;
+        if (make_window(gfx::window_flags())) {
+            ok = gfx::start(win, headset ? with_xr : init, err);
+            if (!ok && headset) {
+                log_line("[vr] Vulkan for the headset: " + err);
+                vr_status = "Vulkan could not start for the headset: " + err;
+                port::xr::destroy();
+                headset = false;
+                ok = gfx::start(win, init, err);
+            }
+        } else err = SDL_GetError();
+        if (ok) {
             g_gpu = true;
-            g_auto.cur = start_scale;
             ssne::gx_use_gpu(true);
-            if (g_set.scale < 0) ssne::gpu_renderer_set_native(native_height(win));
-            log_line("[gpu] " + ssne::gpu_renderer_info() + ", internal resolution " +
-                     (g_set.scale < 0 ? "native (" + std::to_string(native_height(win)) + " lines)"
-                                      : std::to_string(start_scale) + "x" + (g_set.scale ? "" : " (automatic)")));
+            const int start_scale = g_set.scale > 0 ? g_set.scale : fit_scale(win);
+            g_auto.cur = start_scale;
+            gfx::set_scale(start_scale);
+            if (g_set.scale < 0) gfx::set_native(native_height(win));
+            log_gpu(start_scale);
+            if (headset) {
+                if (port::xr::start(err)) vr_status = port::xr::info();
+                else { vr_status = "The headset could not start: " + err; log_line("[vr] " + vr_status); port::xr::destroy(); }
+            }
         } else {
-            log_line("[gpu] GPU renderer unavailable (" + err + "); using the software renderer");
+            log_line("[gpu] Vulkan unavailable (" + err + "), trying OpenGL");
+            port::xr::destroy();
+            if (win) SDL_DestroyWindow(win);
+            win = nullptr;
+        }
+    }
+#endif
+    if (!win) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        make_window(SDL_WINDOW_OPENGL);
+        gl = SDL_GL_CreateContext(win);
+        core = gl != nullptr;
+        if (!gl) {  // no GL 3.3 core: fall back to a basic context and the software renderer
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            gl = SDL_GL_CreateContext(win);
+            std::string have = "none";
+            if (gl) {
+                const char* v = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+                const char* r = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+                have = std::string(v ? v : "?") + " on " + (r ? r : "?");
+            }
+            log_line("[gpu] OpenGL 3.3 core not available (driver offers " + have + "); using the software renderer. "
+                     "Updating the graphics driver usually fixes this.");
+        }
+        if (!gl) { fprintf(stderr, "SDL_GL_CreateContext failed: %s\n", SDL_GetError()); return 1; }
+        if (core && g_set.renderer != "software") {
+            std::string err;
+            {
+                std::string dir = base_dir + "shadercache";
+                std::error_code ec;
+                std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
+                if (!ec) ssne::gpu_renderer_set_shader_cache(dir);
+            }
+            int start_scale = g_set.scale > 0 ? g_set.scale : fit_scale(win);
+            if (ssne::gpu_renderer_init(SDL_GL_GetProcAddress, start_scale, err)) {
+                g_gpu = true;
+                g_auto.cur = start_scale;
+                ssne::gx_use_gpu(true);
+                if (g_set.scale < 0) gfx::set_native(native_height(win));
+                log_gpu(start_scale);
+            } else {
+                log_line("[gpu] GPU renderer unavailable (" + err + "); using the software renderer");
+            }
         }
     }
     ssne::gx_set_threaded(g_set.gx_thread);
@@ -1379,8 +1480,7 @@ int main(int argc, char** argv) {
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;  // the settings menu works with a controller
     ImGui::StyleColorsDark();
     update_ui_scale(win);
-    ImGui_ImplSDL2_InitForOpenGL(win, gl);
-    ImGui_ImplOpenGL3_Init(core ? "#version 330 core" : "#version 130");
+    gfx::ui_init(win, gl, core ? "#version 330 core" : "#version 130");
 
     open_audio();
     std::thread(watchdog).detach();
@@ -1397,6 +1497,9 @@ int main(int argc, char** argv) {
         else save_now();
     };
     bool quit = false;
+#ifdef SSNE_VULKAN
+    bool vr_new_frame = false;
+#endif
     uint32_t last = SDL_GetTicks();
     double swap_ms = 100;  // how long the last SwapWindow blocked (vsync); ~0 when it doesn't wait
     while (!quit) {
@@ -1451,12 +1554,12 @@ int main(int argc, char** argv) {
                     std::string dir = base_dir + "debug";
                     std::error_code ec;
                     std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
-                    ssne::gpu_renderer_request_dump(dir);
+                    gfx::request_dump(dir);
                     log_line("[gpu] F9: capturing the next frame to " + dir);
                 }
                 // F6/F7 step from the resolution in use (leaving automatic resolution if it was on).
-                if (g_gpu && sc == SDL_SCANCODE_F6) { g_set.scale = std::max(1, ssne::gpu_renderer_scale() - 1); changed = true; }
-                if (g_gpu && sc == SDL_SCANCODE_F7) { g_set.scale = std::min(8, ssne::gpu_renderer_scale() + 1); changed = true; }
+                if (g_gpu && sc == SDL_SCANCODE_F6) { g_set.scale = std::max(1, gfx::scale() - 1); changed = true; }
+                if (g_gpu && sc == SDL_SCANCODE_F7) { g_set.scale = std::min(8, gfx::scale() + 1); changed = true; }
                 if (sc == SDL_SCANCODE_F4) {
                     if (e.key.keysym.mod & KMOD_SHIFT) g_set.volume = std::min(200, g_set.volume + 10);
                     else g_set.volume = std::max(0, g_set.volume - 10);
@@ -1517,6 +1620,35 @@ int main(int argc, char** argv) {
         uint32_t now = SDL_GetTicks();
         float dt = float(now - last) / 1000.0f;
         last = now;
+#ifdef SSNE_VULKAN
+        port::xr::Frame xf;
+        if (port::xr::created()) {
+            port::xr::poll();
+            if (port::xr::quit_requested()) quit = true;
+            const bool was = g_vr_live;
+            g_loop_phase = "waiting for the headset";
+            g_vr_live = port::xr::begin_frame(xf);
+            if (g_vr_live && !was) {
+                port::vr::begin_session(g_set);
+                vr_status = port::xr::info();
+                release_mouse();
+            }
+        } else g_vr_live = false;
+        if (!g_vr_live) { static bool was_live = false; if (was_live || port::xr::created()) { ssne::vr_set_input({}); ssne::vr_frame_tick(0); } was_live = false; }
+        else {
+            if (port::menu_take_recenter()) port::vr::recenter();
+            if (port::menu_take_screenshot()) take_screenshot(base_dir);
+            g_loop_phase = "running GPU frames";
+            gfx::skip_flat(true);
+            vr_new_frame = gfx::run(2);
+            port::vr::update(xf, g_set, port::menu_open());
+            const port::vr::Requests q = port::vr::take_requests();
+            if (q.menu) { toggle_menu(); if (port::menu_open()) port::menu_select_tab(8); }
+            if (q.save) request_state(true, g_set.state_slot);
+            if (q.load) request_state(false, g_set.state_slot);
+        }
+        if (!g_vr_live) gfx::skip_flat(false);
+#endif
         update_input(dt);
         {   // development, for automated runs: SSNE_LOAD_STATE_AT=T loads the save state slot (state_slot) at T seconds,
             // SSNE_AUTOSHOT=T1,T2,... saves screenshots (Screenshots/) at those times
@@ -1534,7 +1666,7 @@ int main(int argc, char** argv) {
                 if (t >= 0 && el >= t) { take_screenshot(base_dir); t = -1; }
         }
         update_rumble();
-        bool background = !g_focused && g_set.pause_unfocused;
+        bool background = !g_focused && g_set.pause_unfocused && !g_vr_live;
         // A save / load requested from the menu needs the game to reach its next frame: don't hold it meanwhile.
         ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || background);
         handle_state_result();
@@ -1542,28 +1674,31 @@ int main(int argc, char** argv) {
         update_prompts();
         g_heartbeat++;
         bool new_frame = false;
+#ifdef SSNE_VULKAN
+        new_frame = g_vr_live && vr_new_frame;
+#endif
         if (g_gpu) {
             g_loop_phase = "running GPU frames";
-            new_frame = ssne::gpu_renderer_run(2);
-            if (!new_frame && swap_ms < 2.0) {
+            if (!g_vr_live) new_frame = gfx::run(2);
+            if (!new_frame && swap_ms < 2.0 && !g_vr_live) {
                 // Vsync off (or not honored by the driver): instead of spinning a CPU core on UI redraws the game
                 // thread could use, sleep until the game queues its next frame (the UI still redraws >= 200 Hz).
                 g_loop_phase = "waiting for a frame";
-                if (ssne::gpu_renderer_wait(5)) new_frame = ssne::gpu_renderer_run(2);
+                if (gfx::wait(5)) new_frame = gfx::run(2);
             }
             update_auto_scale(win);
             static uint32_t next_stats = SDL_GetTicks() + 10000;
             if (SDL_GetTicks() >= next_stats) {  // periodic renderer stats in ssne.log (diagnostics)
                 next_stats += 10000;
-                auto gs = ssne::gpu_renderer_stats();
-                auto o = ssne::gpu_renderer_output();
+                auto gs = gfx::stats();
+                auto o = gfx::output();
                 char buf[256];
                 snprintf(buf, sizeof(buf), "[gpu] frames %llu (dropped %llu), draws %llu, copies %llu, uploads %llu, shaders %llu (%llu from cache), render targets %llu, last %.1f ms, worst %.1f ms, GPU %.1f ms/frame, output %dx%d (%dx%s)",
                          (unsigned long long)gs.frames, (unsigned long long)ssne::gpu_dropped_frames(), (unsigned long long)gs.draws,
                          (unsigned long long)gs.tex_copies, (unsigned long long)gs.uploads, (unsigned long long)gs.programs,
                          (unsigned long long)gs.cached_programs,
-                         (unsigned long long)gs.render_targets, gs.frame_ms, ssne::gpu_renderer_take_max_frame_ms(), g_auto.gpu_ms,
-                         o.w, o.h, ssne::gpu_renderer_scale(), g_set.scale < 0 ? ", native" : g_set.scale ? "" : ", automatic");
+                         (unsigned long long)gs.render_targets, gs.frame_ms, gfx::take_max_frame_ms(), g_auto.gpu_ms,
+                         o.w, o.h, gfx::scale(), g_set.scale < 0 ? ", native" : g_set.scale ? "" : ", automatic");
                 log_line(buf);
             }
         }
@@ -1574,8 +1709,28 @@ int main(int argc, char** argv) {
         if (new_frame) note_shown_frame();
         g_loop_phase = "UI";
         update_ui_scale(win);
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL2_NewFrame();
+        gfx::ui_new_frame();
+#ifdef SSNE_VULKAN
+        constexpr int kPanelW = 1920, kPanelH = 1080;  // the menus' picture in the headset
+        ImGui::GetIO().MouseDrawCursor = g_vr_live && port::menu_open();
+        if (g_vr_live) {
+            ImGuiIO& io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(kPanelW / 1.5f, kPanelH / 1.5f);
+            io.DisplayFramebufferScale = ImVec2(1.5f, 1.5f);
+            float u, v;
+            bool pressed = false;
+            static bool was_pressed = false;
+            if (port::menu_open() && port::vr::pointer(u, v, pressed)) io.AddMousePosEvent(u * io.DisplaySize.x, v * io.DisplaySize.y);
+            else pressed = false;
+            if (pressed != was_pressed) io.AddMouseButtonEvent(0, pressed);
+            was_pressed = pressed;
+            static bool was_right = false;
+            const bool right = port::menu_open() && port::vr::menu_right_click();
+            if (right != was_right) io.AddMouseButtonEvent(1, right);
+            was_right = right;
+            if (port::menu_open() && port::vr::menu_scroll() != 0) io.AddMouseWheelEvent(0, port::vr::menu_scroll());
+        }
+#endif
         ImGui::NewFrame();
         draw_game_view();
         draw_overlay(data_dir, dt);
@@ -1583,16 +1738,23 @@ int main(int argc, char** argv) {
             port::MenuInfo mi;
             mi.gpu_active = g_gpu;
             if (g_gpu) {
-                mi.renderer_info = ssne::gpu_renderer_info();
-                auto o = ssne::gpu_renderer_output();
+                mi.renderer_info = gfx::info();
+                auto o = gfx::output();
                 mi.out_w = o.w; mi.out_h = o.h;
-                mi.current_scale = ssne::gpu_renderer_scale();
-                mi.native_h = ssne::gpu_renderer_native();
-                mi.msaa_active = ssne::gpu_renderer_msaa();
-                mi.aniso_active = ssne::gpu_renderer_anisotropy();
+                mi.current_scale = gfx::scale();
+                mi.native_h = gfx::native();
+                mi.msaa_active = gfx::msaa();
+                mi.aniso_active = gfx::anisotropy();
                 mi.gpu_ms = float(g_auto.gpu_ms);
             }
             mi.display_synced = ssne::vi_host_sync();
+#ifdef SSNE_VULKAN
+            mi.vr_available = true;
+            mi.vr_running = g_vr_live;
+            mi.vr_status = vr_status;
+            mi.vr_gaze = port::xr::has_gaze();
+            mi.vr_foveation = gfx::vulkan() && ssne::vkr_context().shading_rate;
+#endif
             if (SDL_GameController* c = first_pad()) mi.pad_name = SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "controller";
             for (int i = 0; i < kPadSlots; i++)
                 mi.pads[i] = g_pads[i] ? (SDL_GameControllerName(g_pads[i]) ? SDL_GameControllerName(g_pads[i]) : "controller") : "";
@@ -1615,6 +1777,61 @@ int main(int argc, char** argv) {
         // Present a new game image, the menus / log / messages, and every vblank in display sync (the game ticks with
         // it); otherwise only every 100 ms (the info bar), so that frame rate tools see the game's real rate.
         static uint32_t last_present = 0;
+#ifdef SSNE_VULKAN
+        const char* const window_shot = getenv("SSNE_SCREENSHOT");  // development: save the window after ~3 s and exit
+        static const uint32_t shot_at = SDL_GetTicks() + (getenv("SSNE_SCREENSHOT_AT") ? uint32_t(atof(getenv("SSNE_SCREENSHOT_AT")) * 1000) : 3000u);
+        if (gfx::vulkan() && gfx::lost()) {
+            log_line("[gpu] the graphics driver stopped responding; start the game again");
+            quit = true;
+            continue;
+        }
+        if (g_vr_live) {
+            g_loop_phase = "drawing for the headset";
+            const bool menus = port::vr::panel_wanted(port::menu_open(), SDL_GetTicks() < g_toast_until || g_show_overlay || !have_game_image());
+            gfx::Canvas c;
+            if (menus) {
+                const bool flat = !port::vr::playing();
+                if (flat) gfx::draw_flat();
+                c = gfx::compose(kPanelW, kPanelH, ImGui::GetDrawData(), flat, flat);
+            }
+            port::vr::draw(xf, g_set, c);
+            // The window mirrors the headset, without waiting for its display.
+            float uv[4] = {0, 0, 1, 1};
+            const ssne::VkrOutput eye = ssne::vkr_eyes_output();
+            if (g_set.vr_mirror && port::vr::playing() && !port::menu_open() && eye.view) {
+                int ww2 = 0, wh2 = 0;
+                gfx::drawable_size(win, &ww2, &wh2);
+                const float want = wh2 > 0 ? float(ww2) / float(wh2) : 1.f, have = float(eye.w) / float(eye.h);  // cut to the window's shape
+                if (want > have) { uv[1] = .5f - .5f * have / want; uv[3] = 1 - uv[1]; } else { uv[0] = .5f - .5f * want / have; uv[2] = 1 - uv[0]; }
+                gfx::present(win, eye.view, uv, 0, false);
+            } else if (c.view) gfx::present(win, c.view, uv, float(kPanelW) / kPanelH, false);
+            swap_ms = 100;
+            g_loop_phase = "events";
+            {   // development: SSNE_VR_SHOTS=T1,T2,... saves both eyes (or the panel) as vr_T_*.bmp
+                static std::vector<double> at = [] {
+                    std::vector<double> v;
+                    if (const char* e = getenv("SSNE_VR_SHOTS"))
+                        for (const char* p = e; *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : p + strlen(p)) v.push_back(atof(p));
+                    return v;
+                }();
+                static const bool trace = getenv("SSNE_VR_TRACE") != nullptr;  // every change of the game's buttons
+                static std::string last;
+                if (trace)
+                    if (std::string l = port::vr::pad_line(); l != last) { last = l; char tm[32]; snprintf(tm, sizeof(tm), "[pad] %.2f ", SDL_GetTicks() / 1000.0); log_line(tm + l); }
+                for (double& t : at)
+                    if (t >= 0 && SDL_GetTicks() >= t * 1000) {
+                        char name[64];
+                        snprintf(name, sizeof(name), "vr_%.1f_", t);
+                        if (port::vr::playing()) for (int k = 0; k < 2; k++) gfx::save_eye(k, (std::string(name) + (k ? "R.bmp" : "L.bmp")).c_str());
+                        if (c.view) gfx::save_window((std::string(name) + "panel.bmp").c_str());
+                        log_line(std::string("[dev] ") + name + (port::vr::playing() ? "playing " : "panel ") + port::vr::debug_line());
+                        t = -1;
+                    }
+            }
+            if (window_shot && SDL_GetTicks() >= shot_at) { gfx::save_window(window_shot); quit = true; }
+            continue;
+        }
+#endif
         bool present = new_frame || port::menu_open() || ssne::paused() || g_show_overlay || SDL_GetTicks() < g_toast_until ||
                        !have_game_image() || ssne::vi_host_sync() || (g_set.sync_display && g_set.vsync && g_set.fps_limit == 60) ||
                        SDL_GetTicks() - last_present >= 100;
@@ -1625,13 +1842,27 @@ int main(int argc, char** argv) {
         }
         last_present = SDL_GetTicks();
         int w, h;
-        SDL_GL_GetDrawableSize(win, &w, &h);
+        gfx::drawable_size(win, &w, &h);
+        auto swap_t0 = std::chrono::steady_clock::now();
+#ifdef SSNE_VULKAN
+        if (gfx::vulkan()) {
+            g_loop_phase = "present (Vulkan)";
+            const gfx::Canvas c = gfx::compose(w, h, ImGui::GetDrawData(), true, true);
+            static const float kAll[4] = {0, 0, 1, 1};
+            if (c.view) {
+                if (window_shot && SDL_GetTicks() >= shot_at) { gfx::save_window(window_shot); quit = true; }
+                swap_t0 = std::chrono::steady_clock::now();
+                gfx::present(win, c.view, kAll, 0, g_set.vsync);
+            } else { gfx::flush(); SDL_Delay(5); }  // minimized
+        } else
+#endif
+        {
         glViewport(0, 0, w, h);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (const char* shot = getenv("SSNE_SCREENSHOT")) {  // development: save the window after ~3 s and exit
-            static uint32_t at = SDL_GetTicks() + 3000;
+            static const uint32_t at = getenv("SSNE_SCREENSHOT_AT") ? uint32_t(atof(getenv("SSNE_SCREENSHOT_AT")) * 1000) : SDL_GetTicks() + 3000;
             if (SDL_GetTicks() >= at) {
                 std::vector<uint8_t> px(size_t(w) * h * 4);
                 glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
@@ -1643,8 +1874,9 @@ int main(int argc, char** argv) {
             }
         }
         g_loop_phase = "present (SwapWindow)";
-        auto swap_t0 = std::chrono::steady_clock::now();
+        swap_t0 = std::chrono::steady_clock::now();
         SDL_GL_SwapWindow(win);
+        }
         auto swap_t1 = std::chrono::steady_clock::now();
         swap_ms = std::chrono::duration<double, std::milli>(swap_t1 - swap_t0).count();
         {   // Display sync: the swap returned at a vertical blank; tick the game's VI with it when the display runs at
@@ -1680,10 +1912,15 @@ int main(int argc, char** argv) {
     SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_SetWindowFullscreen(win, 0);
     SDL_HideWindow(win);
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplSDL2_Shutdown();
-    SDL_GL_MakeCurrent(win, nullptr);
-    SDL_GL_DeleteContext(gl);
+#ifdef SSNE_VULKAN
+    gfx::flush();
+    port::xr::destroy();
+#endif
+    gfx::ui_shutdown();
+#ifdef SSNE_VULKAN
+    if (gfx::vulkan()) gfx::stop();
+#endif
+    if (gl) { SDL_GL_MakeCurrent(win, nullptr); SDL_GL_DeleteContext(gl); }
     SDL_DestroyWindow(win);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     ssne::set_paused(false);

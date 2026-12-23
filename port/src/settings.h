@@ -43,7 +43,7 @@ constexpr int kMinFpsLimit = 40;
 
 struct Settings {
     // Graphics
-    std::string renderer = "gpu";  // "gpu" or "software" (applies on restart)
+    std::string renderer = "gpu";  // "gpu" (Vulkan, else OpenGL), "vulkan", "opengl" or "software" (applies on restart)
     int scale = 0;                 // GPU internal resolution 1..8, 0 = automatic (fits the window, lowered if the GPU is too
                                    // slow), -1 = native (exactly the size the image is shown at)
     int aspect = 1;                // 0 4:3, 1 16:9, 2 21:9, 3 automatic (the window's)
@@ -100,6 +100,28 @@ struct Settings {
     bool cheat_fly = false;          // the game's debug flight: no gravity, through walls
     int cheat_jump = 100;            // jump height in percent (100 = normal, up to 500)
     int cheat_damage = 100;          // weapon damage in percent (100 = normal, up to 1000)
+    // VR (OpenXR, Vulkan renderer)
+    bool vr = false;                 // look for a headset at start
+    int vr_resolution = 100;         // per eye, percent of what the headset asks for
+    int vr_msaa = 4;                 // 1, 2, 4, 8
+    int vr_foveation = 1;            // coarser shading away from the gaze: 0 off, 1 with eye tracking, 2 always
+    int vr_low_spec = -1;            // cheaper picture, for running on the headset itself: 0 off, 1 on, -1 automatic (ARM)
+    int vr_rate = 0;                 // display refresh rate, 0 = the headset's choice (72 with vr_low_spec)
+    bool vr_left_handed = false;
+    bool vr_swap_sticks = false;     // turn left, move right
+    int vr_move_dir = 0;             // walk where 0 the head, 1 the left hand, 2 the right hand points
+    bool vr_snap_turn = false;
+    int vr_snap_angle = 30;          // degrees
+    int vr_turn_speed = 150;         // degrees per second (smooth turning)
+    float vr_world_scale = 1.0f;     // above 1: the world looks larger
+    int vr_gun_pitch = 0;            // degrees the weapons tilt up in the hand
+    bool vr_laser = true;            // dot where the weapon points
+    float vr_scope_zoom = 5.0f;      // sniper rifle
+    bool vr_hud = true;
+    float vr_hud_distance = 1.5f;    // metres
+    float vr_menu_distance = 2.2f;   // metres
+    float vr_haptics = 1.0f;         // 0..1
+    bool vr_mirror = true;           // show the left eye in the window
     // General
     bool pause_in_menu = true;
     bool pause_unfocused = true;     // pause (and silence) the game while the window is in the background
@@ -117,6 +139,7 @@ struct Settings {
     void pad_preset_gamecube();          // same buttons as the GameCube controller: A = A, LT jump (L), RT fire (R)
     void reset_players();                // keyboard / mouse and the first controller play player 1, the next ones 2-4
     void reset_cheats();                 // all off
+    void reset_vr();                     // (the on / off switch stays)
 };
 
 // Load/save settings.ini (missing file or keys keep defaults). Return false on I/O error.

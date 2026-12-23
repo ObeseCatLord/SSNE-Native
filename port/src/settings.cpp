@@ -89,6 +89,9 @@ Settings::Settings() {
     reset_keyboard();
     reset_gamepad();
     pause_in_menu = true;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    vr = true;  // a standalone headset
+#endif
 }
 
 void Settings::reset_graphics() {
@@ -148,6 +151,17 @@ void Settings::reset_cheats() {
     cheat_invulnerable = cheat_infinite_ammo = cheat_all_weapons = cheat_unlock_all = false;
     cheat_speed = cheat_jump = cheat_damage = 100;
     cheat_fly = false;
+}
+
+void Settings::reset_vr() {
+    const bool on = vr;
+    const Settings d;
+    vr_resolution = d.vr_resolution; vr_msaa = d.vr_msaa; vr_foveation = d.vr_foveation; vr_low_spec = d.vr_low_spec; vr_rate = d.vr_rate;
+    vr_left_handed = d.vr_left_handed; vr_swap_sticks = d.vr_swap_sticks; vr_move_dir = d.vr_move_dir;
+    vr_snap_turn = d.vr_snap_turn; vr_snap_angle = d.vr_snap_angle; vr_turn_speed = d.vr_turn_speed;
+    vr_world_scale = d.vr_world_scale; vr_gun_pitch = d.vr_gun_pitch; vr_laser = d.vr_laser; vr_scope_zoom = d.vr_scope_zoom;
+    vr_hud = d.vr_hud; vr_hud_distance = d.vr_hud_distance; vr_menu_distance = d.vr_menu_distance; vr_haptics = d.vr_haptics; vr_mirror = d.vr_mirror;
+    vr = on;
 }
 
 void Settings::reset_players() {
@@ -330,6 +344,27 @@ bool load_settings(Settings& s, const std::string& path) {
     get("cheat_fly", s.cheat_fly);
     get("cheat_jump", s.cheat_jump);
     get("cheat_damage", s.cheat_damage);
+    get("vr", s.vr);
+    get("vr_resolution", s.vr_resolution);
+    get("vr_msaa", s.vr_msaa);
+    get("vr_foveation", s.vr_foveation);
+    get("vr_low_spec", s.vr_low_spec);
+    get("vr_refresh_rate", s.vr_rate);
+    get("vr_left_handed", s.vr_left_handed);
+    get("vr_swap_sticks", s.vr_swap_sticks);
+    get("vr_move_direction", s.vr_move_dir);
+    get("vr_snap_turn", s.vr_snap_turn);
+    get("vr_snap_angle", s.vr_snap_angle);
+    get("vr_turn_speed", s.vr_turn_speed);
+    get("vr_world_scale", s.vr_world_scale);
+    get("vr_gun_pitch", s.vr_gun_pitch);
+    get("vr_laser", s.vr_laser);
+    get("vr_scope_zoom", s.vr_scope_zoom);
+    get("vr_hud", s.vr_hud);
+    get("vr_hud_distance", s.vr_hud_distance);
+    get("vr_menu_distance", s.vr_menu_distance);
+    get("vr_haptics", s.vr_haptics);
+    get("vr_mirror", s.vr_mirror);
     for (int a = 0; a < ACT_COUNT; a++) {
         auto it = kv.find(std::string("kb.") + action_id(a));
         if (it != kv.end()) {
@@ -419,7 +454,7 @@ bool load_settings(Settings& s, const std::string& path) {
     if (s.prompts != "gamecube" && s.prompts != "xbox" && s.prompts != "playstation" && s.prompts != "keyboard")
         s.prompts = "auto";
     // Sanitize.
-    if (s.renderer != "software") s.renderer = "gpu";
+    if (s.renderer != "software" && s.renderer != "vulkan" && s.renderer != "opengl") s.renderer = "gpu";
     s.scale = std::clamp(s.scale, -1, 8);
     s.aspect = std::clamp(s.aspect, 0, 3);
     {
@@ -445,6 +480,20 @@ bool load_settings(Settings& s, const std::string& path) {
     for (int& p : s.pad_player) p = std::clamp(p, 0, 4);
     s.split_two = std::clamp(s.split_two, 0, 2);
     s.cheat_speed = std::clamp(s.cheat_speed, 100, 300);
+    s.vr_resolution = std::clamp(s.vr_resolution, 30, 200);
+    s.vr_msaa = s.vr_msaa >= 8 ? 8 : s.vr_msaa >= 4 ? 4 : s.vr_msaa >= 2 ? 2 : 1;
+    s.vr_foveation = std::clamp(s.vr_foveation, 0, 2);
+    s.vr_low_spec = std::clamp(s.vr_low_spec, -1, 1);
+    s.vr_rate = std::clamp(s.vr_rate, 0, 240);
+    s.vr_move_dir = std::clamp(s.vr_move_dir, 0, 2);
+    s.vr_snap_angle = std::clamp(s.vr_snap_angle, 10, 90);
+    s.vr_turn_speed = std::clamp(s.vr_turn_speed, 30, 400);
+    s.vr_world_scale = std::clamp(s.vr_world_scale, 0.5f, 2.f);
+    s.vr_gun_pitch = std::clamp(s.vr_gun_pitch, -60, 60);
+    s.vr_scope_zoom = std::clamp(s.vr_scope_zoom, 2.f, 12.f);
+    s.vr_hud_distance = std::clamp(s.vr_hud_distance, 0.7f, 5.f);
+    s.vr_menu_distance = std::clamp(s.vr_menu_distance, 1.f, 5.f);
+    s.vr_haptics = std::clamp(s.vr_haptics, 0.f, 1.f);
     s.cheat_jump = std::clamp(s.cheat_jump, 100, 500);
     s.cheat_damage = std::clamp(s.cheat_damage, 100, 1000);
     return true;
@@ -513,6 +562,28 @@ bool save_settings(const Settings& s, const std::string& path) {
     o << "cheat_fly = " << (s.cheat_fly ? 1 : 0) << "    # fly through the level (no gravity, through walls)\n";
     o << "cheat_jump = " << s.cheat_jump << "    # jump height in percent, 100-500\n";
     o << "cheat_damage = " << s.cheat_damage << "    # weapon damage in percent, 100-1000\n";
+    o << "[vr]\n";
+    o << "vr = " << (s.vr ? 1 : 0) << "    # look for a VR headset at start (OpenXR)\n";
+    o << "vr_resolution = " << s.vr_resolution << "    # percent of the headset's own resolution, 30-200\n";
+    o << "vr_msaa = " << s.vr_msaa << "    # 1 (off), 2, 4, 8\n";
+    o << "vr_foveation = " << s.vr_foveation << "    # 0 off, 1 with eye tracking, 2 always\n";
+    o << "vr_low_spec = " << s.vr_low_spec << "    # cheaper picture for standalone headsets: 0 off, 1 on, -1 automatic\n";
+    o << "vr_refresh_rate = " << s.vr_rate << "    # Hz, 0 = the headset's choice\n";
+    o << "vr_left_handed = " << (s.vr_left_handed ? 1 : 0) << "\n";
+    o << "vr_swap_sticks = " << (s.vr_swap_sticks ? 1 : 0) << "\n";
+    o << "vr_move_direction = " << s.vr_move_dir << "    # 0 head, 1 left hand, 2 right hand\n";
+    o << "vr_snap_turn = " << (s.vr_snap_turn ? 1 : 0) << "\n";
+    o << "vr_snap_angle = " << s.vr_snap_angle << "    # degrees\n";
+    o << "vr_turn_speed = " << s.vr_turn_speed << "    # degrees per second\n";
+    o << "vr_world_scale = " << s.vr_world_scale << "    # above 1: the world looks larger\n";
+    o << "vr_gun_pitch = " << s.vr_gun_pitch << "    # degrees the weapons tilt up in the hand\n";
+    o << "vr_laser = " << (s.vr_laser ? 1 : 0) << "    # dot where the weapon points\n";
+    o << "vr_scope_zoom = " << s.vr_scope_zoom << "\n";
+    o << "vr_hud = " << (s.vr_hud ? 1 : 0) << "\n";
+    o << "vr_hud_distance = " << s.vr_hud_distance << "    # metres\n";
+    o << "vr_menu_distance = " << s.vr_menu_distance << "    # metres\n";
+    o << "vr_haptics = " << s.vr_haptics << "    # vibration strength, 0-1\n";
+    o << "vr_mirror = " << (s.vr_mirror ? 1 : 0) << "    # left eye in the window\n";
     o << "[general]\n";
     o << "pause_in_menu = " << (s.pause_in_menu ? 1 : 0) << "\n";
     o << "pause_unfocused = " << (s.pause_unfocused ? 1 : 0) << "    # pause while the window is in the background\n";

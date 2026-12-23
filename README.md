@@ -2,7 +2,7 @@
 
 Play **Serious Sam: Next Encounter** (Nintendo GameCube, 2004) as a native program on **Linux** and **Windows**:
 no emulator. The game's own code is translated to C++ and compiled on your PC from **your own disc image**, then
-runs with a PC port that handles graphics (OpenGL), sound, keyboard, mouse and gamepads.
+runs with a PC port that handles graphics (Vulkan or OpenGL), VR (OpenXR), sound, keyboard, mouse and gamepads.
 
 SSNE-Native is a fork of [Silly ReEncounter](https://github.com/takoshero96/Silly-ReEncounter) by takoshero96,
 which made all of this possible. It adds a Linux version, fixes and PC-style controls (see
@@ -19,7 +19,7 @@ which made all of this possible. It adds a Linux version, fixes and PC-style con
   Formats: `.iso`, `.gcm`, or Dolphin's `.rvz`, `.wia`, `.gcz`, `.ciso` (no conversion needed).
   Do not ask for, share or download disc images.
 - **Linux** (64-bit x86, X11 or Wayland) or **Windows** 7 SP1 / 8.1 / 10 / 11 (64-bit).
-- A GPU with **OpenGL 3.3** and an up-to-date driver, and about **3 GB** of free disk space.
+- A GPU with **Vulkan 1.3** or **OpenGL 3.3** (VR needs Vulkan) and an up-to-date driver, and about **3 GB** of free disk space.
 - **Linux:** a C++ compiler, which builds the game on your PC. `clang` is recommended (faster), `g++` works too:
   `sudo pacman -S clang` (Arch), `sudo apt install clang` (Debian/Ubuntu), `sudo dnf install clang` (Fedora).
 - **Windows:** an internet connection for the first install; the launcher downloads the free LLVM-MinGW compiler
@@ -161,7 +161,7 @@ See [docs/BUILDING.md](docs/BUILDING.md).
 | Launcher (`SSNE-Native`) | `launcher/` | Disc selection and verification, install, builds the game with the build kit, starts it |
 | Disc library | `libgc/` | ISO/GCM and Dolphin formats, file system, DOL, SHA-1, verification |
 | Recompiler (`ssne-recomp`) | `recomp/` | Translates the game's PowerPC `main.dol` to C++ (all 489,232 instructions, 7,919 functions) |
-| Runtime | `runtime/` | CPU state, memory, hardware (GX graphics on OpenGL, AX audio, controllers, memory card), threads |
+| Runtime | `runtime/` | CPU state, memory, hardware (GX graphics on Vulkan and OpenGL, AX audio, controllers, memory card), threads |
 | PC port (`SSNE-Native-Game`) | `port/` | SDL2 window, audio, input, F12 settings menu, F1 statistics |
 | Tools | `tools/` | `gctool` (disc images), headless runner, GPU frame replay, release scripts |
 | Tests | `tests/` | Synthetic discs and a recompiled-CPU test (no game data needed) |

@@ -15,7 +15,7 @@ BUILD=$ROOT/build-release-win
 EXTRA=""
 [ -n "$SDLSRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_SDL2=$SDLSRC"
 [ -n "$IMGUISRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUISRC"
-cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" \
+cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSSNE_VULKAN=OFF -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" \
       -DLLVM_MINGW="$LLVM" -DSSNE_RECOMPILED_DIR= -DSSNE_BUILD_TESTS=OFF -DSSNE_PGO_PROFILE= $EXTRA >/dev/null
 # Profile-guided optimization of the runtime: the trained profile converted for this llvm-mingw (or none).
 PGO=$("$ROOT/tools/pgo_build_profile.sh" "$BUILD" "$LLVM/bin/llvm-profdata" "$BUILD/runtime.profdata") || PGO=
@@ -28,7 +28,7 @@ cp "$BUILD/bin/SSNE-Native.exe" "$BUILD/bin/gctool.exe" "$ROOT/data/known_dumps.
 cp "$BUILD/bin/ssne-recomp.exe" "$ROOT/data/symbols/G3BE9G_r1.sym" "$ROOT/data/symbols/G3BP9G_r0.sym" "$ROOT/data/kit/kit.ini" "$OUT/build-kit/"
 "$STRIP" "$OUT/SSNE-Native.exe" "$OUT/gctool.exe" "$OUT/build-kit/ssne-recomp.exe"
 cp -r "$ROOT/runtime/include/ssne" "$OUT/build-kit/include/"
-for f in main settings settings_menu png_write; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.obj" "$OUT/build-kit/lib/port/$f.obj"; done
+for f in main settings settings_menu png_write video xr vr; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.obj" "$OUT/build-kit/lib/port/$f.obj"; done
 cp "$BUILD/libssne-runtime.a" "$BUILD/libimgui.a" "$BUILD/libgc.a" "$OUT/build-kit/lib/"
 cp "$BUILD/_deps/sdl2-build/libSDL2main.a" "$BUILD/_deps/sdl2-build/libSDL2.a" "$OUT/build-kit/lib/"
 "$STRIP" -g "$OUT"/build-kit/lib/*.a "$OUT"/build-kit/lib/port/*.obj

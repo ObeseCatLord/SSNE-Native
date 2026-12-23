@@ -14,6 +14,7 @@ namespace {
 
 bool g_open = false;
 bool g_rumble_test = false;
+bool g_recenter = false, g_screenshot = false;
 bool g_exit_requested = false;  // "Exit game" button
 int g_state_req_slot = 0;       // Save states tab: requested slot (0 = none)
 bool g_state_req_save = false;
@@ -214,12 +215,15 @@ bool tab_graphics(Settings& s, const MenuInfo& info) {
     ImGui::EndDisabled();
 
     ImGui::SeparatorText("Renderer");
-    int r = s.renderer == "software" ? 1 : 0;
-    static const char* kRend[] = {"GPU (OpenGL 3.3)", "Software (CPU)"};
+    static const char* kRendIds[] = {"gpu", "vulkan", "opengl", "software"};
+    int r = 0;
+    for (int i = 0; i < 4; i++) if (s.renderer == kRendIds[i]) r = i;
+    static const char* kRend[] = {"GPU (automatic: Vulkan first)", "GPU (Vulkan 1.3)", "GPU (OpenGL 3.3)", "Software (CPU)"};
     ImGui::SetNextItemWidth(260);
-    if (ImGui::Combo("Renderer", &r, kRend, 2)) { s.renderer = r ? "software" : "gpu"; ch = true; }
-    bool running_sw = !info.gpu_active;
-    if ((s.renderer == "software") != running_sw) ImGui::TextColored(kWarn, "Takes effect the next time you start the game.");
+    static const std::string started = s.renderer;
+    if (ImGui::Combo("Renderer", &r, kRend, 4)) { s.renderer = kRendIds[r]; ch = true; }
+    help("VR needs Vulkan. If Vulkan can't start, OpenGL is used.");
+    if (s.renderer != started) ImGui::TextColored(kWarn, "Takes effect the next time you start the game.");
     if (info.gpu_active) ImGui::TextColored(kDim, "Running: %s", info.renderer_info.c_str());
     else ImGui::TextColored(kDim, "Running: software renderer");
     ImGui::Spacing();
@@ -469,6 +473,109 @@ bool tab_gamepad(Settings& s, const MenuInfo& info) {
     return ch;
 }
 
+bool tab_vr(Settings& s, const MenuInfo& info) {
+    bool ch = false;
+    if (!info.vr_available) { ImGui::TextColored(kWarn, "This build has no VR support."); return false; }
+    static const bool started = s.vr;
+    ch |= ImGui::Checkbox("Play in VR", &s.vr);
+    help("Looks for a headset when the game starts, through OpenXR (SteamVR, Monado, WiVRn...). Needs the Vulkan renderer.\n"
+         "Without a headset the game runs in its window as usual.");
+    if (s.vr != started) { ImGui::SameLine(); ImGui::TextColored(kWarn, "Takes effect the next time you start the game."); }
+    ImGui::TextColored(kDim, "%s", info.vr_status.c_str());
+    if (info.vr_running) {
+        if (ImGui::Button("Recenter")) g_recenter = true;
+        help("Also: press both sticks for a moment.");
+        ImGui::SameLine();
+        if (ImGui::Button("Screenshot")) g_screenshot = true;
+    }
+    if (ImGui::CollapsingHeader("Controls")) {
+        static const char* const kKeys[][2] = {
+            {"Trigger (weapon hand)", "Fire; select in menus, skip films"},
+            {"Trigger (other hand)", "Zoom / reload / ammo type"},
+            {"Grips", "Jump; back in menus"},
+            {"Left stick", "Walk, drive; move in menus"},
+            {"Right stick left / right", "Turn, steer"},
+            {"Right stick up / down", "Previous / next weapon"},
+            {"Hold the wheel button", "Weapon wheel, with NETRICSA, game menu, quick save, quick load and VR options below it"},
+            {"Menu button", "Pause; hold: these settings (tap to close them)"},
+            {"Both sticks pressed", "Recenter"},
+            {"Stick pressed + tilted", "Left: D-pad. Right: C-stick"},
+            {"Wheel buttons in menus", "Left: X, right: Y (add / delete player)"},
+            {"In these settings", "Point and pull the trigger; sticks scroll; grip: right click"},
+            {"Touch, Pico, Reverb", "X zoom / reload, A use, Y / B weapon wheel, left menu button"},
+            {"Steam Frame", "D-pad down or X zoom / reload, A use, Y NETRICSA, D-pad left or B weapon wheel, View / Menu"},
+            {"Index", "Left A zoom / reload, left B menu, right A jump, right B use, press a trackpad: weapon wheel"},
+            {"Vive", "Trackpads are the sticks, pressed: weapon wheel; left menu button: menu, right: use"},
+            {"Windows Mixed Reality", "Left menu button: use, right: menu, press a trackpad: weapon wheel"}};
+        if (ImGui::BeginTable("##vrkeys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthFixed, 190);
+            ImGui::TableSetupColumn("Action");
+            for (auto& k : kKeys) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextColored(kAccent, "%s", k[0]);
+                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", k[1]);
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::SeparatorText("Moving");
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::Combo("Walk where I", &s.vr_move_dir, "look\0point my left hand\0point my right hand\0");
+    int t = s.vr_snap_turn ? 1 : 0;
+    ImGui::SetNextItemWidth(260);
+    if (ImGui::Combo("Turning", &t, "Smooth\0In steps\0")) { s.vr_snap_turn = t == 1; ch = true; }
+    ImGui::SetNextItemWidth(260);
+    if (s.vr_snap_turn) ch |= ImGui::SliderInt("Step", &s.vr_snap_angle, 10, 90, "%d deg");
+    else ch |= ImGui::SliderInt("Turning speed", &s.vr_turn_speed, 30, 400, "%d deg/s");
+    ch |= ImGui::Checkbox("Swap sticks", &s.vr_swap_sticks);
+    ImGui::SeparatorText("Weapons");
+    ch |= ImGui::Checkbox("Left-handed", &s.vr_left_handed);
+    ch |= ImGui::Checkbox("Dot where the weapon points", &s.vr_laser);
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderInt("Weapon angle", &s.vr_gun_pitch, -60, 60, "%d deg");
+    help("Tilts the weapons up or down in your hand, if they don't point where you expect.");
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderFloat("Sniper scope", &s.vr_scope_zoom, 2, 12, "%.1fx");
+    help("Hold the rifle to your eye to look through its scope. The zoom button switches between half, normal and\n"
+         "double this magnification.");
+    ImGui::SetNextItemWidth(260);
+    ch |= slider_pct("Vibration", s.vr_haptics, 0.f, 1.f);
+    ImGui::SeparatorText("Picture");
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderInt("Resolution", &s.vr_resolution, 30, 200, "%d%%");
+    help("Of what the headset asks for.");
+    {
+        int m = s.vr_msaa >= 8 ? 3 : s.vr_msaa >= 4 ? 2 : s.vr_msaa >= 2 ? 1 : 0;
+        ImGui::SetNextItemWidth(260);
+        if (ImGui::Combo("Anti-aliasing##vr", &m, "Off\0MSAA 2x\0MSAA 4x\0MSAA 8x\0")) { s.vr_msaa = 1 << m; ch = true; }
+    }
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::Combo("Foveated rendering", &s.vr_foveation, "Off\0With eye tracking\0Always\0");
+    help("Full detail only where you look, less towards the edge of your view: saves GPU time.\n"
+         "Always: without eye tracking the sharp area is the middle of the lenses.");
+    if (info.vr_running) {
+        if (!info.vr_foveation) ImGui::TextColored(kWarn, "Your graphics driver can't do this (no shading rate images).");
+        else if (!info.vr_gaze) ImGui::TextColored(kDim, "The runtime reports no eye tracking.");
+    }
+    {
+        int l = s.vr_low_spec + 1;
+        ImGui::SetNextItemWidth(260);
+        if (ImGui::Combo("Standalone headset", &l, "Automatic\0No\0Yes (lower resolution, 72 Hz)\0")) { s.vr_low_spec = l - 1; ch = true; }
+        help("For running on the headset itself (Steam Frame): 75% resolution, at most MSAA 2x, 72 Hz.");
+    }
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderFloat("World size", &s.vr_world_scale, 0.5f, 2.f, "%.2f");
+    ch |= ImGui::Checkbox("Show the HUD", &s.vr_hud);
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderFloat("HUD distance", &s.vr_hud_distance, 0.7f, 5.f, "%.1f m");
+    ImGui::SetNextItemWidth(260);
+    ch |= ImGui::SliderFloat("Menu distance", &s.vr_menu_distance, 1.f, 5.f, "%.1f m");
+    ch |= ImGui::Checkbox("Show my view in the window", &s.vr_mirror);
+    ImGui::Spacing();
+    if (ImGui::Button("Reset VR to defaults")) { s.reset_vr(); ch = true; }
+    return ch;
+}
+
 bool tab_states(Settings& s, const MenuInfo& info) {
     bool ch = false;
     ImGui::TextWrapped("Save the game exactly where you are and come back to that moment later. F5 saves to the "
@@ -516,6 +623,8 @@ bool menu_take_rumble_test() {
     return t;
 }
 
+bool menu_take_recenter() { bool r = g_recenter; g_recenter = false; return r; }
+bool menu_take_screenshot() { bool r = g_screenshot; g_screenshot = false; return r; }
 bool menu_open() { return g_open; }
 bool menu_take_state_request(int& slot, bool& save) {
     if (!g_state_req_slot) return false;
@@ -603,6 +712,7 @@ bool draw_menu(Settings& s, const MenuInfo& info) {
         if (ImGui::BeginTabItem("Gamepad", nullptr, g_select_tab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { ImGui::BeginChild("##p"); ch |= tab_gamepad(s, info); ImGui::EndChild(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Players", nullptr, g_select_tab == 6 ? ImGuiTabItemFlags_SetSelected : 0)) { ImGui::BeginChild("##pl"); ch |= tab_players(s, info); ImGui::EndChild(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Cheats", nullptr, g_select_tab == 7 ? ImGuiTabItemFlags_SetSelected : 0)) { ImGui::BeginChild("##c"); ch |= tab_cheats(s, info); ImGui::EndChild(); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("VR", nullptr, g_select_tab == 8 ? ImGuiTabItemFlags_SetSelected : 0)) { ImGui::BeginChild("##vr"); ch |= tab_vr(s, info); ImGui::EndChild(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Save states", nullptr, g_select_tab == 5 ? ImGuiTabItemFlags_SetSelected : 0)) { ImGui::BeginChild("##s"); ch |= tab_states(s, info); ImGui::EndChild(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Hotkeys", nullptr, g_select_tab == 4 ? ImGuiTabItemFlags_SetSelected : 0)) { ImGui::BeginChild("##h"); tab_hotkeys(); ImGui::EndChild(); ImGui::EndTabItem(); }
         ImGui::EndTabBar();

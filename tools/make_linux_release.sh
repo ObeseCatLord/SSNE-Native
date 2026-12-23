@@ -27,7 +27,8 @@ EXTRA=""
 [ -n "$IMGUISRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUISRC"
 # PIE everywhere, so the kit links the same way whatever the distribution's compiler defaults are.
 cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX_PATH" \
-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSSNE_RECOMPILED_DIR= -DSSNE_BUILD_TESTS=OFF -DSSNE_PGO_PROFILE= $EXTRA >/dev/null
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSSNE_RECOMPILED_DIR= -DSSNE_BUILD_TESTS=OFF -DSSNE_PGO_PROFILE= \
+      -DCMAKE_DISABLE_FIND_PACKAGE_glslang=ON $EXTRA >/dev/null
 # Profile-guided optimization of the runtime (clang only): the trained profile converted for this compiler, with
 # the llvm-profdata of the same version (LLVM_PROFDATA overrides).
 PGO=
@@ -51,9 +52,14 @@ VERSION=$(sed -n 's/^version *= *//p' "$ROOT/data/kit/kit.ini")
 sed -e "s|@VERSION@|$VERSION|" -e "s|@CXX@|$CXX_BASE|" -e "s|@CXX_NAME@|$CXX_NAME|" -e "s|@CXX_DESC@|$CXX_DESC|" \
     "$ROOT/data/kit/kit-linux.ini.in" > "$OUT/build-kit/kit.ini"
 cp -r "$ROOT/runtime/include/ssne" "$OUT/build-kit/include/"
-for f in main settings settings_menu png_write; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.o" "$OUT/build-kit/lib/port/$f.o"; done
+for f in main settings settings_menu png_write video xr vr; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.o" "$OUT/build-kit/lib/port/$f.o"; done
 cp "$BUILD/libssne-runtime.a" "$BUILD/libimgui.a" "$BUILD/libgc.a" "$OUT/build-kit/lib/"
 cp "$BUILD/_deps/sdl2-build/libSDL2main.a" "$BUILD/_deps/sdl2-build/libSDL2.a" "$OUT/build-kit/lib/"
+# The shader compiler (static, built from source) as one library.
+{ echo "create $OUT/build-kit/lib/libglslang-all.a"
+  find "$BUILD/_deps/glslang-build" -name 'lib*.a' | sed 's/^/addlib /'
+  echo save; echo end; } | ar -M
+cp "$BUILD/_deps/glslang-src/LICENSE.txt" "$OUT/licenses/glslang-LICENSE.txt"
 strip -g "$OUT"/build-kit/lib/*.a "$OUT"/build-kit/lib/port/*.o
 
 cp "$ROOT/data/release/README.txt" "$ROOT/data/release/README-Linux.txt" "$ROOT/data/release/CHANGELOG.txt" "$ROOT/LICENSE.txt" "$OUT/"

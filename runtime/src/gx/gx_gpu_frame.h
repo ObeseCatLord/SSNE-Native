@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gx_internal.h"
+#include "ssne/vr.h"
 
 namespace ssne::gx {
 
@@ -53,10 +54,15 @@ inline GpuVtxLayout gpu_vtx_layout(uint32_t attrs) {
     return l;
 }
 
+// Unused BP register that carries a frame's VR tag (vr_store_frame_tag) through the command stream.
+constexpr uint32_t kVrTagRegister = 0x7D;
+
 struct GpuState {
     DrawCfg cfg;       // TEV / blend / depth / scissor snapshot (padding zeroed: compared with memcmp)
     float vp[6];       // XF viewport: scale x, y, z, offset x, y, z
     uint32_t cull;     // GENMODE cull mode
+    float proj[6];     // XF projection p0..p5 (VR replays recover view space from clip space with it)
+    uint32_t ortho;    // XF projection type: 1 = orthographic (2D: HUD, full-screen passes)
     GpuVcfg vcfg;      // vertex processing (all zero in mode 0)
     GpuXf xf;
 };
@@ -99,6 +105,7 @@ template <class T> struct NoInitAlloc : std::allocator<T> {
 struct GpuFrame {
     uint64_t seq = 0;
     float wide = 1.0f;  // widescreen factor this frame was rendered with
+    VrFrameTag vr;      // the game's camera and gameplay state of this frame (VR, see ssne/vr.h)
     std::vector<GpuCmd> cmds;
     std::vector<GpuState> states;
     std::vector<uint8_t, NoInitAlloc<uint8_t>> vtx;

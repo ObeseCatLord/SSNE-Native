@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <algorithm>
 #include <cctype>
@@ -23,6 +24,7 @@
 #include "ssne/recomp_hooks.h"
 #include "ssne/scheduler.h"
 #include "ssne/runtime.h"
+#include "ssne/vr.h"
 
 namespace ssne {
 
@@ -236,10 +238,12 @@ float player_zoom_fov(uint32_t player) {
     return zoom > 1.01f && zoom < 100.0f ? 80.0f / zoom : 0;
 }
 
+std::atomic<bool> g_vr_frame_valid{false};  // the frame being drawn is a VR gameplay frame
+
 float effective_widescreen(uint32_t caller) {
     if (caller == g_ver->weapon_lr) g_last_gameplay_ms = now_ms();
     bool gameplay = now_ms() - g_last_gameplay_ms.load() < 400 && (g_control_hooks.load() < 2 || g_player_control.load());
-    float f = gameplay ? g_widescreen.load() : 1.0f;
+    float f = gameplay && !g_vr_frame_valid.load() ? g_widescreen.load() : 1.0f;  // (VR frames set their own shape)
     // Zoomed in, the scope overlay is laid out for 4:3: the GPU recorder keeps it round (see note_hud).
     bool zoom = gameplay && zoomed_in();
     // The GX thread reads the factor when it records the frame's display copy: let it finish the frames rendered
@@ -278,6 +282,9 @@ float game_tanf(PPCContext& ctx, float x) {
     return float(ctx.ps0[1]);
 }
 
+void vr_note_scene(PPCContext& ctx);
+bool vr_scene_projection(uint32_t lr, float& fovy, float& aspect);
+
 // C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f)  @ 801BA874
 void hle_MTXPerspective(PPCContext& ctx) {
     if (static const char* tp = getenv("SSNE_TRACE_PROJ"); tp) {
@@ -288,8 +295,10 @@ void hle_MTXPerspective(PPCContext& ctx) {
     }
     uint32_t m = ctx.r[3];
     if (scene_camera_caller(ctx.lr) && ctx.ps0[1] < kGameFov - 0.5) g_cam_zoom_ms = now_ms();
+    if (scene_camera_caller(ctx.lr)) vr_note_scene(ctx);
     float aspect = float(ctx.ps0[2]) * effective_widescreen(ctx.lr), n = float(ctx.ps0[3]), f = float(ctx.ps0[4]);
     float fovy = adjust_fov(ctx.lr, float(ctx.ps0[1]));
+    vr_scene_projection(ctx.lr, fovy, aspect);
     float half = sda2_float(ctx, -0x44B0), d2r = sda2_float(ctx, -0x44AC);  // 0.5, pi/180
     float one = sda2_float(ctx, -0x44C0), zero = sda2_float(ctx, -0x44B8), mone = sda2_float(ctx, -0x44B4);
     float angle = d2r * (half * fovy);
@@ -306,6 +315,7 @@ void hle_MTXLightPerspective(PPCContext& ctx) {
     uint32_t m = ctx.r[3];
     float aspect = float(ctx.ps0[2]) * effective_widescreen(ctx.lr);
     float fovy = adjust_fov(ctx.lr, float(ctx.ps0[1]));
+    vr_scene_projection(ctx.lr, fovy, aspect);
     float sS = float(ctx.ps0[3]), sT = float(ctx.ps0[4]), tS = float(ctx.ps0[5]), tT = float(ctx.ps0[6]);
     float half = sda2_float(ctx, -0x4518), d2r = sda2_float(ctx, -0x4504);
     float one = sda2_float(ctx, -0x4520), zero = sda2_float(ctx, -0x451C), mone = sda2_float(ctx, -0x4508);
@@ -443,10 +453,11 @@ const uint32_t kWeaponOwned = 0x800C6170, kWeaponHasAmmo = 0x800C61A0;
 const uint32_t kWeaponOwnedSig[6] = {0x1C840018u, 0x386304CCu, 0x39200000u, 0x7C03202Eu, 0x2C000000u, 0x40820010u};
 const uint32_t kWeaponHasAmmoSig[6] = {0x9421FFE8u, 0x7C0802A6u, 0xBF810008u, 0x9001001Cu, 0x1FA40018u, 0x7C7C1B78u};
 PPCFunc g_weapon_owned = nullptr, g_weapon_has_ammo = nullptr;
-std::atomic<int> g_weapon_req{-1};
+std::atomic<int> g_weapon_req{-1}, g_weapon_req_id{-1};
 std::atomic<int64_t> g_weapon_req_ms{0};
 int g_weapon_target = -1;      // chosen weapon waiting for the X tap to be taken
 int64_t g_weapon_deadline = 0;
+bool g_weapon_retried = false;
 
 bool weapon_available(PPCContext& ctx, uint32_t player, int id) {
     PPCContext saved = ctx;  // the game's functions run on the caller's registers; give them back untouched
@@ -465,6 +476,11 @@ bool weapon_available(PPCContext& ctx, uint32_t player, int id) {
 void weapon_keys(PPCContext& ctx, uint32_t player, int port) {
     int cur = int(mem_read32(player + 0x5DC)), sel = int(mem_read32(player + 0x5F8));
     if (cur < 0 || cur > 11 || sel < 0 || sel > 11) return;
+    auto take = [&](int target) {
+        if (target < 0 || target == cur) return;
+        if (sel != cur) mem_write32(player + 0x5F8, uint32_t(target));  // a switch is under way: retarget it
+        else { inject_buttons(PAD_X, 60, port); g_weapon_target = target; g_weapon_deadline = now_ms() + 500; g_weapon_retried = false; }
+    };
     int group = g_weapon_req.exchange(-1);
     if (group >= 0 && group < 9 && now_ms() - g_weapon_req_ms.load() < 500) {
         const int* g = kWeaponGroups[group];
@@ -475,19 +491,28 @@ void weapon_keys(PPCContext& ctx, uint32_t player, int port) {
             int id = g[(from + k) % n];
             if (id != base && weapon_available(ctx, player, id)) target = id;
         }
-        if (target >= 0 && target != cur) {
-            if (sel != cur) mem_write32(player + 0x5F8, uint32_t(target));  // a switch is under way: retarget it
-            else { inject_buttons(PAD_X, 60, port); g_weapon_target = target; g_weapon_deadline = now_ms() + 500; }
-        }
+        take(target);
     }
+    if (int id = g_weapon_req_id.exchange(-1); id >= 0 && id < 12 && weapon_available(ctx, player, id)) take(id);
     if (g_weapon_target >= 0) {
         if (sel != cur) { mem_write32(player + 0x5F8, uint32_t(g_weapon_target)); g_weapon_target = -1; }
-        else if (now_ms() > g_weapon_deadline) g_weapon_target = -1;
+        else if (now_ms() > g_weapon_deadline) {
+            // With one of two guns out, the first X takes out the second gun instead of switching: once more.
+            uint32_t rec = player + 0x4BC + 0x18 * uint32_t(cur);
+            if (!g_weapon_retried && mem_read32(rec + 8) >= 2 && mem_read32(rec + 0xC) == 2) {
+                g_weapon_retried = true;
+                inject_buttons(PAD_X, 60, port);
+                g_weapon_deadline = now_ms() + 500;
+            } else g_weapon_target = -1;
+        }
     }
 }
 
 uint32_t g_port_player[4] = {};  // the player each controller port played in its last update (cheats)
 int64_t g_port_player_ms[4] = {};
+
+bool vr_walk_begin(uint32_t player);  // VR: walking in the room
+void vr_walk_end(uint32_t player);
 
 void hle_player_update(PPCContext& ctx) {
     uint32_t player = ctx.r[3];
@@ -508,10 +533,12 @@ void hle_player_update(PPCContext& ctx) {
         g_switch_boost[port]--;
         if (acc + dt < 2 * step) { acc = 2 * step - dt; mem_write32(player + 0x140, f2u(acc)); }
     }
+    const bool walking = vr_walk_begin(player);
     PPCFunc* slot = ssne_hook_slot(g_ver->player_update);
     *slot = nullptr;
     g_orig_player_update(ctx);
     *slot = &hle_player_update;
+    if (walking) vr_walk_end(player);
     if (!valid) return;
     bool stepped = mem_read32(player + 0x140) != f2u(acc + dt);
     if (stepped) g_jump_latched_ms[port] = -1;
@@ -560,8 +587,16 @@ bool port_in_vehicle(int port) { return now_ms() - g_vehicle_port_ms[port & 3].l
 // doesn't run while driving).
 namespace {
 std::atomic<int> g_frame_limit{60};
+// VR: the headset paces the game (vr_frame_tick).
+std::mutex g_vr_tick_mutex;
+std::condition_variable g_vr_tick_cv;
+std::atomic<uint64_t> g_vr_ticks{0};
+std::atomic<int64_t> g_vr_tick_ms{-100000};
+std::atomic<int> g_vr_tick_fps{0};
+bool vr_paced() { return g_vr_tick_fps.load() > 0 && now_ms() - g_vr_tick_ms.load() < 100; }
+
 int effective_frame_limit() {
-    int lim = g_frame_limit.load();
+    int lim = vr_paced() ? g_vr_tick_fps.load() : g_frame_limit.load();
     if (lim > 0 && lim <= 60) return lim;
     if (!mouse_aim_available()) return in_vehicle() ? 60 : lim;  // look update not found: only vehicles are known
     return mouse_aim_active() ? lim : 60;
@@ -605,6 +640,8 @@ std::mutex g_aim_mutex;
 double g_aim_yaw = 0, g_aim_pitch = 0;
 std::atomic<int64_t> g_aim_last_ms{-100000};
 
+bool vr_look(uint32_t player);
+
 void hle_look_update(PPCContext& ctx) {
     uint32_t player = ctx.r[3];
     PPCFunc* slot = ssne_hook_slot(kLookUpdate);
@@ -619,6 +656,7 @@ void hle_look_update(PPCContext& ctx) {
         dyaw = g_aim_yaw; dpitch = g_aim_pitch;
         g_aim_yaw = g_aim_pitch = 0;
     }
+    if (vr_look(player)) return;  // VR: the head decides
     if (dyaw == 0 && dpitch == 0) return;
     // Zoomed in (the sniper rifle narrows the FOV), the same turn moves the image further: the mouse turns by the
     // zoom (ratio of the tangents), so it moves the crosshair over the image at the same speed at any zoom.
@@ -1139,10 +1177,284 @@ void install_cheats() {
     g_cheats_ok = true;
 }
 
+
+// ---- VR (ssne/vr.h). On foot the head turns the player's view (hle_look_update writes it), the scene is drawn wide
+// enough for both eyes, and every weapon takes its muzzle position and direction from the player functions below, which
+// answer with the controller's pose instead of the camera's. Each frame's camera is noted when the scene camera builds
+// its projection and goes to the renderer with the frame. The functions are the same on PAL (below 800E270C).
+constexpr uint32_t kPlayerPtr = 0x802D8948;
+struct VrAimHook { uint32_t addr; uint32_t sig[6]; PPCFunc fn; PPCFunc orig; };
+void hle_vr_shot_pos(PPCContext& ctx);
+void hle_vr_shot_dir(PPCContext& ctx);
+void hle_vr_shot_dir_assist(PPCContext& ctx);
+void hle_vr_shot_right(PPCContext& ctx);
+void hle_vr_shot_up(PPCContext& ctx);
+void hle_vr_shot_angles(PPCContext& ctx);
+VrAimHook g_vr_hooks[] = {
+    {0x800C433C, {0x9421FFC0u, 0x7C0802A6u, 0xBFC10038u, 0x90010044u, 0x81630368u, 0x7C9E2378u}, hle_vr_shot_pos, nullptr},
+    {0x800C4454, {0x9421FFC0u, 0x7C0802A6u, 0xBFC10038u, 0x90010044u, 0x81630368u, 0x7C9E2378u}, hle_vr_shot_dir, nullptr},
+    {0x800C43A0, {0x9421FFC0u, 0x7C0802A6u, 0x93E1003Cu, 0x90010044u, 0x8123037Cu, 0x7C9F2378u}, hle_vr_shot_dir_assist, nullptr},
+    {0x800C44D4, {0x9421FFC0u, 0x7C0802A6u, 0xBFC10038u, 0x90010044u, 0x81630368u, 0x7C9E2378u}, hle_vr_shot_right, nullptr},
+    {0x800C4534, {0x9421FFC0u, 0x7C0802A6u, 0xBFC10038u, 0x90010044u, 0x81630368u, 0x7C9E2378u}, hle_vr_shot_up, nullptr},
+    {0x800C44B4, {0x9421FFF8u, 0x7C0802A6u, 0x9001000Cu, 0x4BFEE3D1u, 0x8001000Cu, 0x7C0803A6u}, hle_vr_shot_angles, nullptr},
+};
+bool g_vr_ok = false;
+std::mutex g_vr_mutex;  // guards g_vr_in, g_vr_state and the tags
+VrGameInput g_vr_in;
+VrGameState g_vr_state;
+VrFrameTag g_vr_tags[64];
+uint32_t g_vr_seq = 0;
+VrFrameTag g_vr_frame;       // the frame being drawn (guest thread)
+int64_t g_vr_fire_ms = 0;
+uint32_t g_vr_shots = 0;
+float g_vr_turned = 0;                   // turns of the game's own so far (guest thread)
+float g_vr_walk_x = 0, g_vr_walk_z = 0;  // walking handed to the player so far (VrGameState)
+
+bool guest_ptr(uint32_t p) { return p >= 0x80000000u && p < 0x817FF000u && !(p & 3); }
+VrGameInput vr_in() { std::lock_guard<std::mutex> lk(g_vr_mutex); return g_vr_in; }
+bool vr_single_player() { return mem_read32(kGameMode) == 0; }
+
+// The player's camera (player + 0x368, first person: mode +0xAC 0 or 1, vehicle: 2): its matrix at +0x24 has the
+// columns right, up, forward, position.
+bool vr_camera(uint32_t player, float cam[12], int& mode) {
+    if (!guest_ptr(player)) return false;
+    uint32_t c = mem_read32(player + 0x368);
+    if (!guest_ptr(c)) return false;
+    mode = int(mem_read32(c + 0xAC));
+    float m[12];
+    for (int i = 0; i < 12; i++) m[i] = u2f(mem_read32(c + 0x24 + uint32_t(i) * 4));
+    for (float v : m) if (!std::isfinite(v)) return false;
+    for (int r = 0; r < 3; r++) {
+        const float s = r == 2 ? -1.f : 1.f;  // the game's world is left-handed: z negated (ssne/vr.h)
+        cam[r * 4 + 0] = s * m[r * 4 + 0];
+        cam[r * 4 + 1] = s * m[r * 4 + 1];
+        cam[r * 4 + 2] = -s * m[r * 4 + 2];
+        cam[r * 4 + 3] = s * m[r * 4 + 3];
+    }
+    return true;
+}
+
+bool vr_playing_on_foot(uint32_t player) {
+    return g_vr_ok && g_vr_in.active && vr_single_player() && player == mem_read32(kPlayerPtr) &&
+           mem_read32(player + 0x340) != 3;
+}
+
+// Which hand a shot comes from: with two guns out, the firing gun's object is in one of the caller's saved registers;
+// the second gun of the pair is held in the other hand.
+int vr_shot_hand(PPCContext& ctx, uint32_t player, const VrGameInput& in) {
+    uint32_t id = mem_read32(player + 0x5DC);
+    if (id < 12) {
+        uint32_t second = mem_read32(player + 0x4BC + 0x18 * id + 4);
+        if (second)
+            for (int r = 24; r < 32; r++)
+                if (ctx.r[r] == second && in.hand[1 - in.main_hand].valid) return 1 - in.main_hand;
+    }
+    return in.main_hand;
+}
+
+// The hand's pose for a shot of this player, or false: the game's own answer.
+bool vr_shot_pose(PPCContext& ctx, uint32_t player, VrGameInput::Hand& h) {
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    if (!guest_ptr(player) || !vr_playing_on_foot(player)) return false;
+    h = g_vr_in.hand[vr_shot_hand(ctx, player, g_vr_in)];
+    return h.valid;
+}
+// (Hook functions call the game's own version with their hook lifted.)
+template <int K> void vr_call_original(PPCContext& ctx) {
+    PPCFunc* slot = ssne_hook_slot(g_vr_hooks[K].addr);
+    *slot = nullptr;
+    g_vr_hooks[K].orig(ctx);
+    *slot = g_vr_hooks[K].fn;
+}
+void vr_put_column(PPCContext& ctx, const VrGameInput::Hand& h, int col, float sign) {
+    for (uint32_t i = 0; i < 3; i++) put_f(ctx.r[4] + i * 4, h.rot[i * 3 + uint32_t(col)] * (i == 2 ? -sign : sign));
+}
+void hle_vr_shot_pos(PPCContext& ctx) {
+    uint32_t player = ctx.r[3], out = ctx.r[4];
+    VrGameInput::Hand h;
+    bool vr = vr_shot_pose(ctx, player, h);
+    vr_call_original<0>(ctx);
+    if (ctx.lr != 0x800C4F3Cu && guest_ptr(player) && player == mem_read32(kPlayerPtr)) {  // (asked every frame there, for the crosshair)
+        int64_t t = now_ms();
+        if (t - g_vr_fire_ms > 30) g_vr_shots++;
+        g_vr_fire_ms = t;
+    }
+    if (!vr) return;
+    float cam[12];
+    int mode;
+    if (!vr_camera(player, cam, mode)) return;
+    for (uint32_t i = 0; i < 3; i++) put_f(out + i * 4, (cam[i * 4 + 3] + h.pos[i]) * (i == 2 ? -1.f : 1.f));
+}
+void hle_vr_shot_dir(PPCContext& ctx) {
+    VrGameInput::Hand h;
+    if (vr_shot_pose(ctx, ctx.r[3], h)) vr_put_column(ctx, h, 2, -1); else vr_call_original<1>(ctx);
+}
+void hle_vr_shot_dir_assist(PPCContext& ctx) {
+    VrGameInput::Hand h;
+    if (vr_shot_pose(ctx, ctx.r[3], h)) vr_put_column(ctx, h, 2, -1); else vr_call_original<2>(ctx);
+}
+void hle_vr_shot_right(PPCContext& ctx) {
+    VrGameInput::Hand h;
+    if (vr_shot_pose(ctx, ctx.r[3], h)) vr_put_column(ctx, h, 0, 1); else vr_call_original<3>(ctx);
+}
+void hle_vr_shot_up(PPCContext& ctx) {
+    VrGameInput::Hand h;
+    if (vr_shot_pose(ctx, ctx.r[3], h)) vr_put_column(ctx, h, 1, 1); else vr_call_original<4>(ctx);
+}
+void hle_vr_shot_angles(PPCContext& ctx) {
+    VrGameInput::Hand h;
+    if (!vr_shot_pose(ctx, ctx.r[3], h)) { vr_call_original<5>(ctx); return; }
+    // forward = (sin yaw cos pitch, -sin pitch, -cos yaw cos pitch)
+    float fx = -h.rot[2], fy = -h.rot[5], fz = -h.rot[8];
+    put_f(ctx.r[4], std::atan2(fx, -fz));
+    put_f(ctx.r[5], -std::asin(std::clamp(fy, -1.f, 1.f)));
+    put_f(ctx.r[6], 0.f);
+}
+
+// Walking in the room moves the player: handed to the movement step as an outside push (player + 0x330: there is one,
+// +0x334: how far, taken and cleared by a physics step), which goes through the game's own collision sweep.
+bool g_vr_push_flag = false;      // the flag is ours
+float g_vr_push_x = 0, g_vr_push_z = 0;
+bool vr_walk_begin(uint32_t player) {
+    if (!g_vr_ok || !guest_ptr(player)) return false;
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    float dx = g_vr_in.body_dx, dz = g_vr_in.body_dz;
+    const float len = std::hypot(dx, dz);
+    if (len < 1e-5f && !g_vr_push_flag) return false;
+    if (!vr_playing_on_foot(player) || len > 1.f) {  // (tracking jumped)
+        g_vr_in.body_dx = g_vr_in.body_dz = 0;
+        g_vr_walk_x += dx; g_vr_walk_z += dz;
+        dx = dz = 0;
+    } else if (len > 0.1f) { dx *= 0.1f / len; dz *= 0.1f / len; }
+    g_vr_in.body_dx -= dx; g_vr_in.body_dz -= dz;
+    if (dx == 0 && dz == 0) return g_vr_push_flag;
+    g_vr_push_x += dx; g_vr_push_z += dz;
+    put_f(player + 0x334, u2f(mem_read32(player + 0x334)) + dx);
+    put_f(player + 0x33C, u2f(mem_read32(player + 0x33C)) - dz);
+    if (!mem_read32(player + 0x330)) { mem_write32(player + 0x330, 1); g_vr_push_flag = true; }
+    return true;
+}
+void vr_walk_end(uint32_t player) {
+    static int waited = 0;
+    const bool taken = u2f(mem_read32(player + 0x334)) == 0 && u2f(mem_read32(player + 0x33C)) == 0;
+    if (!taken && ++waited < 6) return;  // no physics step in this frame (above 120 fps)
+    waited = 0;
+    if (!taken) { put_f(player + 0x334, 0); put_f(player + 0x33C, 0); }  // swimming, knocked out: not moved that way
+    if (g_vr_push_flag) { mem_write32(player + 0x330, 0); g_vr_push_flag = false; }
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    g_vr_walk_x += g_vr_push_x; g_vr_walk_z += g_vr_push_z;
+    g_vr_push_x = g_vr_push_z = 0;
+}
+
+// The player's view follows the head (called after the game's own look update).
+bool vr_look(uint32_t player) {
+    VrGameInput in = vr_in();
+    if (!g_vr_ok || !in.active || !vr_single_player() || player != mem_read32(kPlayerPtr) || mem_read32(player + 0x340) == 3) return false;
+    // The game turned the player itself (a level's start, a teleporter): the view turns with it, and the host is told.
+    static uint32_t last_player = 0;
+    static float last_yaw = 0;
+    const float now = u2f(mem_read32(player + 0x290));
+    const float before = player == last_player ? last_yaw : in.yaw + g_vr_turned - in.turned;
+    const float turn = std::remainder(now - before, 6.2831853f);
+    if (std::isfinite(turn) && std::fabs(turn) > 0.02f) g_vr_turned += turn;
+    const float yaw = std::remainder(in.yaw + (g_vr_turned - in.turned), 6.2831853f);
+    last_player = player;
+    last_yaw = yaw;
+    put_f(player + 0x290, yaw);
+    put_f(player + 0x294, std::clamp(in.pitch, -1.5f, 1.5f));
+    return true;
+}
+
+// Scene camera projection of a gameplay frame: note the camera the frame is drawn with.
+void vr_note_scene(PPCContext&) {
+    if (!g_vr_ok || !g_vr_in.active || !vr_single_player()) return;
+    uint32_t player = mem_read32(kPlayerPtr);
+    VrFrameTag t;
+    int mode = 0;
+    if (!vr_camera(player, t.cam, mode) || !g_player_control.load()) return;
+    t.valid = true;
+    t.vehicle = mem_read32(player + 0x340) == 3;
+    t.weapon = int(mem_read32(player + 0x5DC));
+    if (t.weapon < 0 || t.weapon > 11) t.weapon = -1;
+    t.dual = t.weapon >= 0 && mem_read32(player + 0x4BC + 0x18 * uint32_t(t.weapon) + 0xC) == 2;  // guns in use
+    t.zoomed = player_zoom_fov(player) > 0;
+    if (!t.vehicle) t.bob = u2f(mem_read32(mem_read32(player + 0x368) + 0x20)) - 0.95f;  // eye height over the player's middle
+    if (!(std::fabs(t.bob) < 0.5f)) t.bob = 0;
+    { std::lock_guard<std::mutex> lk(g_vr_mutex); t.walked_x = g_vr_walk_x; t.walked_z = g_vr_walk_z; }
+    t.turned = g_vr_turned;
+    g_vr_frame = t;
+    g_vr_frame_valid = true;
+}
+// The VR view's projection for a scene camera call; false: the game's own.
+bool vr_scene_projection(uint32_t lr, float& fovy, float& aspect) {
+    if (!scene_camera_caller(lr) || !g_vr_frame.valid) return false;
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    fovy = 2.f * std::atan(g_vr_in.tan_v) * 57.29577951f;
+    aspect = g_vr_in.tan_h / g_vr_in.tan_v;
+    return true;
+}
+
+// Ammunition of a weapon: that of its fire mode (gun + 0x1D0, 60 bytes each, ammo type at +0x38, -1 = none) with the
+// largest share left; the inventory holds 18 types, amounts at +0 and maxima at +0xB4 (16 bit).
+void vr_ammo(uint32_t gun, uint32_t inv, int& have, int& max) {
+    have = max = -1;
+    if (!guest_ptr(gun) || !guest_ptr(inv)) return;
+    uint32_t modes = mem_read32(gun + 0x1D0), count = mem_read32(gun + 0x1BC);
+    if (!guest_ptr(modes) || count > 3) return;
+    for (uint32_t m = 0; m < count; m++) {
+        uint32_t type = mem_read32(modes + 60 * m + 0x38);
+        if (type >= 18) continue;
+        int h = mem_read16(inv + 2 * type), x = mem_read16(inv + 0xB4 + 2 * type);
+        if (x > 0 && (max < 0 || double(h) * max > double(have) * x)) { have = h; max = x; }
+    }
+}
+
+// Before the frame flip: the frame that was just drawn gets its tag, and the host the game's state.
+void vr_end_frame() {
+    if (!g_vr_ok) return;
+    uint32_t marker = vr_store_frame_tag(g_vr_frame);
+    gx_fifo_write(0x61, 1);
+    gx_fifo_write(0x7Du << 24 | (marker & 0xFFFFFF), 4);
+    VrGameState s;
+    uint32_t player = mem_read32(kPlayerPtr);
+    s.playing = g_vr_frame.valid && vr_single_player();
+    s.shots = g_vr_shots;
+    s.walked_x = g_vr_walk_x; s.walked_z = g_vr_walk_z; s.turned = g_vr_turned;
+    if (vr_single_player() && guest_ptr(player)) {
+        s.vehicle = g_vr_frame.vehicle; s.zoomed = g_vr_frame.zoomed;
+        s.weapon = g_vr_frame.weapon; s.dual = g_vr_frame.dual;
+        s.health = u2f(mem_read32(player + 0xCC));
+        uint32_t inv = mem_read32(player + 0x5E8);
+        for (uint32_t id = 0; id < 12; id++) {
+            uint32_t rec = player + 0x4BC + 0x18 * id;
+            if (mem_read32(rec + 0x10) != 0 || mem_read32(kCheatGlobals[2]) == 1) s.owned |= uint16_t(1u << id);
+            vr_ammo(mem_read32(rec), inv, s.ammo[id], s.max_ammo[id]);
+        }
+    }
+    g_vr_frame = VrFrameTag{};
+    g_vr_frame_valid = false;
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    g_vr_state = s;
+}
+
+void install_vr() {
+    for (auto& h : g_vr_hooks) {
+        const SSNEFuncEntry* f = ssne_find_func(h.addr);
+        if (!f || !code_matches(h.addr, h.sig)) {
+            fprintf(stdout, "[ssne] VR: the game's aim functions not found (different game build?)\n");
+            return;
+        }
+        h.orig = f->func;
+    }
+    for (auto& h : g_vr_hooks) ssne_install_hook(h.addr, h.fn);
+    g_vr_ok = true;
+}
+
 // ---- save states: the request is carried out at the start of the game's frame flip (savestate.cpp).
 const uint32_t kFlipSig[6] = {0x9421FFE8u, 0x7C0802A6u, 0xBFA1000Cu, 0x9001001Cu, 0x7C7F1B78u, 0x7C9D2378u};
 PPCFunc g_orig_flip = nullptr;
 void hle_flip(PPCContext& ctx) {
+    vr_end_frame();
     end_player_frame();
     cheats_frame(true);
     savestate_safe_point(ctx);
@@ -1178,6 +1490,34 @@ void install_pad_fix() {
 }
 } // namespace
 
+void vr_set_input(const VrGameInput& in) {
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    float dx = g_vr_in.body_dx + in.body_dx, dz = g_vr_in.body_dz + in.body_dz;  // (not taken by the game yet: adds up)
+    g_vr_in = in;
+    g_vr_in.body_dx = in.active ? dx : 0;
+    g_vr_in.body_dz = in.active ? dz : 0;
+}
+void vr_frame_tick(int fps) {
+    { std::lock_guard<std::mutex> lk(g_vr_tick_mutex); g_vr_ticks++; g_vr_tick_fps = fps; g_vr_tick_ms = now_ms(); }
+    g_vr_tick_cv.notify_all();
+}
+bool vr_hooks_ok() { return g_vr_ok; }
+VrGameState vr_game_state() { std::lock_guard<std::mutex> lk(g_vr_mutex); return g_vr_state; }
+void vr_select_weapon(int id) { g_weapon_req_id = id; }
+uint32_t vr_store_frame_tag(const VrFrameTag& tag) {
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    uint32_t s = ++g_vr_seq & 0xFFFFFF;
+    if (!s) s = ++g_vr_seq & 0xFFFFFF;
+    g_vr_tags[s % 64] = tag;
+    g_vr_tags[s % 64].seq = s;
+    return s;
+}
+VrFrameTag vr_take_frame_tag(uint32_t marker) {
+    std::lock_guard<std::mutex> lk(g_vr_mutex);
+    const VrFrameTag& t = g_vr_tags[(marker & 0xFFFFFF) % 64];
+    return marker && t.seq == (marker & 0xFFFFFF) ? t : VrFrameTag{};
+}
+
 void mouse_aim_add(double yaw, double pitch) {
     if (!g_orig_look) return;
     std::lock_guard<std::mutex> lk(g_aim_mutex);
@@ -1204,6 +1544,13 @@ void frame_limiter_wait() {
     while (g_paused.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     int lim = effective_frame_limit();
     if (lim == 60 || lim <= 0 || !g_flip_wait_ok) return;
+    if (vr_paced()) {
+        static uint64_t seen = 0;
+        std::unique_lock<std::mutex> lk(g_vr_tick_mutex);
+        g_vr_tick_cv.wait_for(lk, std::chrono::milliseconds(50), [] { return g_vr_ticks.load() != seen; });
+        seen = g_vr_ticks.load();
+        return;
+    }
     using clk = std::chrono::steady_clock;
     static clk::time_point next = clk::now();
     auto period = std::chrono::nanoseconds(1000000000LL / lim);
@@ -1247,6 +1594,7 @@ void install_sdk_hooks() {
         install_frame_time();
         install_cheats();
         install_savestates();
+        install_vr();
     }
     install_call_tracer();
 }

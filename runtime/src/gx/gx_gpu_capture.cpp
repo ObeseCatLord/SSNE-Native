@@ -17,7 +17,7 @@
 namespace ssne::gx {
 
 namespace {
-constexpr uint32_t kVersion = 4;  // 2: copies into part of an earlier copy (base_copy_id ...); 3: GPU vertex processing;
+constexpr uint32_t kVersion = 5;  // 2: copies into part of an earlier copy (base_copy_id ...); 3: GPU vertex processing;
                                   // 4: dst_col
 
 template <class T> void put(FILE* f, const T& v) { fwrite(&v, sizeof(T), 1, f); }
@@ -39,7 +39,7 @@ void gpu_capture_frame(const GpuFrame& fr) {
     static const char* env = getenv("SSNE_GPU_CAPTURE");
     if (!env) return;
     static std::string dir;
-    static long first = 0, count = 0, seen = 0;
+    static long first = 0, count = 0, step = 1, seen = 0;
     static bool parsed = false;
     if (!parsed) {
         parsed = true;
@@ -48,9 +48,12 @@ void gpu_capture_frame(const GpuFrame& fr) {
         dir = e.substr(0, a);
         first = a == std::string::npos ? 0 : atol(e.substr(a + 1).c_str());
         count = b == std::string::npos ? 30 : atol(e.substr(b + 1).c_str());
+        size_t c = b == std::string::npos ? b : e.find(':', b + 1);  // optional: only every step-th frame
+        if (c != std::string::npos) step = std::max(1L, atol(e.substr(c + 1).c_str()));
     }
     long n = seen++;
-    if (n < first || n >= first + count) return;
+    if (n < first || (n - first) % step || (n - first) / step >= count) return;
+    n = first + (n - first) / step;
     char name[64];
     snprintf(name, sizeof(name), "/frame_%05ld.bin", n - first);
     gpu_capture_frame_to(fr, dir + name);
@@ -64,6 +67,7 @@ void gpu_capture_frame_to(const GpuFrame& fr, const std::string& path) {
     fwrite("SSNEGPUF", 1, 8, f);
     put(f, kVersion);
     put(f, fr.wide);
+    put(f, fr.vr);
     // textures referenced by the frame's states
     std::unordered_map<const Texture*, uint32_t> index;
     std::vector<const Texture*> list;
@@ -115,6 +119,7 @@ std::unique_ptr<GpuFrame> gpu_load_captured_frame(const std::string& path, std::
     if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "SSNEGPUF", 8) || !get(f, ver) || ver < 1 || ver > kVersion) return fail("bad header");
     auto fr = std::make_unique<GpuFrame>();
     get(f, fr->wide);
+    if (ver >= 5) get(f, fr->vr);
     uint32_t nt;
     if (!get(f, nt)) return fail("truncated");
     std::vector<std::shared_ptr<Texture>> texs(nt);

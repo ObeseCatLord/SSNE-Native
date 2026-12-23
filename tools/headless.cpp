@@ -4,6 +4,7 @@
 // function entered if the guest spins (typically waiting on hardware that isn't emulated yet).
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +26,7 @@
 #include "ssne/runtime.h"
 #include "ssne/scheduler.h"
 #include "ssne/thread_util.h"
+#include "ssne/vr.h"
 
 [[noreturn]] static void throw_fatal(const char* m) { throw std::runtime_error(m); }
 
@@ -95,6 +97,12 @@ int main(int argc, char** argv) {
     std::string count_path;
     struct Aim { double t, yaw, pitch; };
     std::vector<Aim> aims;
+    // --vr T:YAW:PITCH:AIMYAW:AIMPITCH[:WEAPON]  VR gameplay input from T seconds: head and controller direction
+    // (radians, the game's angles), optionally switching to a weapon (0-11)
+    struct VrOp { double t; float yaw, pitch, ayaw, apitch; int weapon; };
+    std::vector<VrOp> vr_ops;
+    ssne::VrGameInput vr_input;
+    float walk[4] = {};
     std::vector<std::pair<double, int>> weapons;  // --weapon T:GROUP  number key GROUP+1 at T seconds
     struct StateOp { double t; bool save; std::string path; };
     std::vector<StateOp> state_ops;  // --dump-ram 95,98,101: raw MEM1 snapshots to /tmp/ram_<t>.bin  // --press A@5.0,START@8,R@90:5 (hold 5 s)
@@ -152,6 +160,12 @@ int main(int argc, char** argv) {
             sscanf(argv[++i], "%lf:%lf:%lf", &t, &y, &p);
             aims.push_back({t, y, p});
         }
+        else if (a == "--vr" && i + 1 < argc) {
+            VrOp o{0, 0, 0, 0, 0, -1};
+            sscanf(argv[++i], "%lf:%f:%f:%f:%f:%d", &o.t, &o.yaw, &o.pitch, &o.ayaw, &o.apitch, &o.weapon);
+            vr_ops.push_back(o);
+        }
+        else if (a == "--vr-walk" && i + 1 < argc) sscanf(argv[++i], "%f:%f:%f:%f", &walk[0], &walk[1], &walk[2], &walk[3]);  // T0:T1:VX:VZ units/s
 #ifdef SSNE_COUNT_CALLS
         else if (a == "--count-calls" && i + 1 < argc) {  // --count-calls FROM:TO:file  calls per function in [FROM, TO) s
             char path[512] = {};
@@ -363,6 +377,39 @@ int main(int argc, char** argv) {
                     printf("[headless] mouse aim %+.3f %+.3f (active %d)\n", a.yaw, a.pitch, int(ssne::mouse_aim_active()));
                     ssne::mouse_aim_add(a.yaw, a.pitch);
                     a.t = -1;
+                }
+            if (walk[1] > walk[0] && el >= walk[0] && el < walk[1]) {
+                static double last = el;
+                vr_input.body_dx = float(el - last) * walk[2]; vr_input.body_dz = float(el - last) * walk[3];
+                last = el;
+                ssne::vr_set_input(vr_input);
+                vr_input.body_dx = vr_input.body_dz = 0;
+                static double said = 0;
+                if (el - said > 0.5) {
+                    said = el;
+                    auto s = ssne::vr_game_state();
+                    uint32_t pl = mem_read32(0x802D8948);
+                    auto f = [&](uint32_t a) { uint32_t v = mem_read32(pl + a); float r; memcpy(&r, &v, 4); return r; };
+                    printf("[headless] walk %.2fs: asked %.2f %.2f, player at %.2f %.2f %.2f\n", el, s.walked_x, s.walked_z, f(0x20), f(0x24), -f(0x28));
+                }
+            }
+            for (VrOp& o : vr_ops)
+                if (o.t >= 0 && el >= o.t) {
+                    vr_input.active = true;
+                    vr_input.yaw = o.yaw; vr_input.pitch = o.pitch;
+                    vr_input.tan_h = 1.3f; vr_input.tan_v = 1.3f;
+                    for (auto& h : vr_input.hand) {  // aim straight along the given angles
+                        float sy = std::sin(o.ayaw), cy = std::cos(o.ayaw), sp = std::sin(o.apitch), cp = std::cos(o.apitch);
+                        float f[3] = {sy * cp, -sp, -cy * cp}, u[3] = {sy * sp, cp, -cy * sp}, r[3] = {cy, 0, sy};
+                        h.valid = true;
+                        for (int k = 0; k < 3; k++) { h.rot[k * 3] = r[k]; h.rot[k * 3 + 1] = u[k]; h.rot[k * 3 + 2] = -f[k]; }
+                    }
+                    ssne::vr_set_input(vr_input);
+                    if (o.weapon >= 0) ssne::vr_select_weapon(o.weapon);
+                    auto s = ssne::vr_game_state();
+                    printf("[headless] vr input at %.2fs: playing %d weapon %d dual %d owned %03X health %.0f shots %u\n", el, s.playing,
+                           s.weapon, s.dual, s.owned, s.health, s.shots);
+                    o.t = -1;
                 }
 #ifdef SSNE_COUNT_CALLS
             if (count_from >= 0 && el >= count_from) { memset(g_ssne_call_counts, 0, 4u << 19); count_from = -1; }
