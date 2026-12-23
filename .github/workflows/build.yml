@@ -148,13 +148,14 @@ jobs:
           7z x -y -omesa mesa.7z > /dev/null; ls mesa/x64 | head -50
           curl -fsSL https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip -o rt.zip
           7z e -y -ort rt.zip '*/x64/vulkan-1.dll' > /dev/null; cp rt/vulkan-1.dll tools-win/; cp rt/vulkan-1.dll .
+          # (administrators, as here: the loader takes drivers from the registry only)
+          MSYS2_ARG_CONV_EXCL='*' reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")" /t REG_DWORD /d 0 /f
       - name: Vulkan and VR pictures
         run: |
-          export VK_DRIVER_FILES="$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")"
           for o in "" "--msaa 4" "--foveate --scope"; do echo "== $o"; tools-win/vk-replay.exe --demo pictures $o; done
       - name: The game's window
         run: |
-          export VK_DRIVER_FILES="$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")" SDL_AUDIODRIVER=dummy
+          export SDL_AUDIODRIVER=dummy
           mkdir -p pictures; SSNE_SCREENSHOT=pictures/window.bmp timeout 60 ./SSNE-Native-Game.exe --vr --data testdata/extracted || echo "exit $?"
           cat ssne.log; test -s pictures/window.bmp; grep -q "Vulkan" ssne.log
       - uses: actions/upload-artifact@v4
