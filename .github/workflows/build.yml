@@ -1,0 +1,168 @@
+name: Build
+
+# Builds the release packages and tests them on real x86-64, ARM64 (as in the Steam Frame) and Windows machines.
+# There is no game code or data here: the tests use made-up discs and a made-up frame.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang lld llvm ninja-build pkg-config libgl-dev libegl-dev libgles-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev \
+            libxkbcommon-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
+            libpipewire-0.3-dev libudev-dev libdbus-1-dev mesa-vulkan-drivers vulkan-validationlayers xvfb monado-service
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Vulkan and VR pictures (software driver, validation layer)
+        run: |
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          for o in "" "--msaa 4" "--foveate --scope"; do
+            echo "== $o"; build/bin/vk-replay --demo pictures $o 2>&1 | tee -a demo.log
+            test "${PIPESTATUS[0]}" = 0
+          done
+          ! grep -E "VUID|Validation Error" demo.log
+      - name: Window and VR session (Monado's simulated headset)
+        run: tools/ci_vr_session.sh build/bin/SSNE-Native-Game pictures-vr
+      - name: Release package
+        run: tools/make_linux_release.sh release
+      - name: Build a (made-up) game with the package
+        run: |
+          python3 tools/build_with_kit.py release build/tests/test.dol kit_test --test-main tests/cpu_test_main.cpp
+          ./kit_test build/tests/extracted
+          python3 tools/build_with_kit.py release build/tests/test.dol kit_game
+      - name: Pack
+        run: |
+          mv release "SSNE-Native-Linux-${{ matrix.arch }}"
+          tar -czf "SSNE-Native-Linux-${{ matrix.arch }}.tar.gz" "SSNE-Native-Linux-${{ matrix.arch }}"
+          mkdir testdata; cp -r build/tests/test.dol build/tests/extracted testdata/
+      - uses: actions/upload-artifact@v4
+        with: { name: "SSNE-Native-Linux-${{ matrix.arch }}", path: "SSNE-Native-Linux-${{ matrix.arch }}.tar.gz" }
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'x86_64'
+        with: { name: testdata, path: testdata, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "pictures-${{ matrix.arch }}", path: "pictures*", if-no-files-found: ignore, retention-days: 7 }
+
+  # The ARM64 game made on a PC (SteamOS on the headset has no compiler), then run on ARM64.
+  frame-cross-build:
+    name: ARM64 game built on x86-64
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends g++-aarch64-linux-gnu
+      - run: |
+          for a in x86_64 aarch64; do tar -xf SSNE-Native-Linux-$a/SSNE-Native-Linux-$a.tar.gz -C .; done
+          kit="python3 tools/build_with_kit.py SSNE-Native-Linux-aarch64 testdata/test.dol"
+          opt="--compiler aarch64-linux-gnu-g++ --recomp SSNE-Native-Linux-x86_64/build-kit/ssne-recomp"
+          mkdir cross; $kit cross/kit_test $opt --test-main tests/cpu_test_main.cpp; $kit cross/kit_game $opt
+          file cross/*; cp -r testdata cross/
+      - uses: actions/upload-artifact@v4
+        with: { name: cross, path: cross, retention-days: 1 }
+  frame-cross-run:
+    name: Run it on ARM64
+    needs: frame-cross-build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: cross }
+      - run: |
+          chmod +x kit_test kit_game; ./kit_test testdata/extracted
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libgl1
+          ldd kit_game; ! ldd kit_game | grep "not found"
+
+  windows-package:
+    name: Windows package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ninja-build
+          v=llvm-mingw-20241119-msvcrt-ubuntu-20.04-x86_64
+          curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/20241119/$v.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/$v" "$RUNNER_TEMP/llvm-mingw"
+          tools/make_public_release.sh release "$RUNNER_TEMP/llvm-mingw"
+          cmake --build build-release-win --target vk-replay
+          mkdir tools-win; cp build-release-win/bin/vk-replay.exe tools-win/
+          ! "$RUNNER_TEMP/llvm-mingw/bin/llvm-readobj" --coff-imports release/*.exe tools-win/*.exe | grep -i "api-ms-win-crt"
+      - uses: actions/upload-artifact@v4
+        with: { name: SSNE-Native-Windows-x64, path: release }
+      - uses: actions/upload-artifact@v4
+        with: { name: tools-win, path: tools-win, retention-days: 1 }
+
+  windows-test:
+    name: Windows package on Windows
+    needs: [windows-package, linux]
+    runs-on: windows-2022
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: SSNE-Native-Windows-x64, path: release }
+      - uses: actions/download-artifact@v4
+        with: { name: tools-win, path: tools-win }
+      - uses: actions/download-artifact@v4
+        with: { name: testdata, path: testdata }
+      - name: Compiler the launcher downloads
+        run: |
+          url=$(sed -n 's/^toolchain_url *= *//p' release/build-kit/kit.ini | tr -d '\r'); sum=$(sed -n 's/^toolchain_sha256 *= *//p' release/build-kit/kit.ini | tr -d '\r')
+          curl -fsSL "$url" -o tc.zip; echo "$sum *tc.zip" | sha256sum -c
+          7z x -y -otc tc.zip > /dev/null; mv tc/* release/build-kit/toolchain
+      - name: Build a (made-up) game with the package
+        run: |
+          python tools/build_with_kit.py release testdata/test.dol kit_test.exe --test-main tests/cpu_test_main.cpp
+          ./kit_test.exe testdata/extracted
+          python tools/build_with_kit.py release testdata/test.dol SSNE-Native-Game.exe
+      - name: Software Vulkan driver (Mesa)
+        run: |
+          curl -fsSL https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z -o mesa.7z
+          7z x -y -omesa mesa.7z > /dev/null; ls mesa/x64 | head -50
+          curl -fsSL https://sdk.lunarg.com/sdk/download/1.3.296.0/windows/VulkanRT-1.3.296.0-Components.zip -o rt.zip
+          7z e -y -ort rt.zip '*/x64/vulkan-1.dll' > /dev/null; cp rt/vulkan-1.dll tools-win/; cp rt/vulkan-1.dll .
+      - name: Vulkan and VR pictures
+        run: |
+          export VK_DRIVER_FILES="$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")"
+          for o in "" "--msaa 4" "--foveate --scope"; do echo "== $o"; tools-win/vk-replay.exe --demo pictures $o; done
+      - name: The game's window
+        run: |
+          export VK_DRIVER_FILES="$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")" SDL_AUDIODRIVER=dummy
+          mkdir -p pictures; SSNE_SCREENSHOT=pictures/window.bmp timeout 60 ./SSNE-Native-Game.exe --vr --data testdata/extracted || echo "exit $?"
+          cat ssne.log; test -s pictures/window.bmp; grep -q "Vulkan" ssne.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures-windows, path: pictures, if-no-files-found: ignore, retention-days: 7 }
+
+  windows-msvc:
+    name: Windows, Visual Studio
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure

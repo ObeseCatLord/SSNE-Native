@@ -96,7 +96,10 @@ std::string name_of(XrResult r) {
 
 // ---------------------------------------------------------------- finding the runtime
 #ifdef _WIN32
-void* open_library(const std::string& p) { return reinterpret_cast<void*>(LoadLibraryExA(p.c_str(), nullptr, p.find('\\') != std::string::npos ? LOAD_WITH_ALTERED_SEARCH_PATH : 0)); }
+void* open_library(const std::string& p) {  // UTF-8; a full path also finds the DLLs next to it (needs backslashes)
+    const std::filesystem::path f = std::filesystem::u8path(p).make_preferred();
+    return reinterpret_cast<void*>(LoadLibraryExW(f.c_str(), nullptr, f.is_absolute() ? LOAD_WITH_ALTERED_SEARCH_PATH : 0));
+}
 void* symbol(void* l, const char* n) { return reinterpret_cast<void*>(GetProcAddress(HMODULE(l), n)); }
 const char* kLoaders[] = {"openxr_loader.dll"};
 #else
@@ -108,9 +111,12 @@ const char* kLoaders[] = {"libopenxr_loader.so.1", "libopenxr_loader.so"};
 std::string runtime_manifest() {
     if (const char* e = getenv("XR_RUNTIME_JSON")) return e;
 #ifdef _WIN32
-    char path[1024] = {};
+    wchar_t path[1024] = {};
     DWORD n = sizeof(path);
-    if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Khronos\\OpenXR\\1", "ActiveRuntime", RRF_RT_REG_SZ, nullptr, path, &n) == ERROR_SUCCESS) return path;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime", RRF_RT_REG_SZ, nullptr, path, &n) == ERROR_SUCCESS) {
+        const auto u = std::filesystem::path(path).u8string();
+        return std::string(u.begin(), u.end());
+    }
 #else
     std::vector<std::string> dirs;
     const char* home = getenv("HOME");
@@ -155,7 +161,7 @@ PFN_xrGetInstanceProcAddr negotiate(const std::string& manifest) {
     std::error_code ec;
     if (lib.find('/') != std::string::npos || lib.find('\\') != std::string::npos) {  // relative to the manifest (which may be a link)
         std::filesystem::path p = std::filesystem::u8path(lib), m = std::filesystem::canonical(std::filesystem::u8path(manifest), ec);
-        if (p.is_relative()) lib = (m.parent_path() / p).string();
+        if (p.is_relative()) { const auto u = (m.parent_path() / p).u8string(); lib.assign(u.begin(), u.end()); }
     }
     void* l = open_library(lib);
     auto f = l ? reinterpret_cast<PFN_xrNegotiateLoaderRuntimeInterface>(symbol(l, "xrNegotiateLoaderRuntimeInterface")) : nullptr;

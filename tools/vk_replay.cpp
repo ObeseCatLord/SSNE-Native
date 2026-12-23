@@ -1,6 +1,7 @@
 // Draws captured frames (SSNE_GPU_CAPTURE) with the Vulkan renderer: the flat image and, for gameplay frames, both eyes
 // of a simulated headset plus the HUD layer. Needs no window or headset.
 //   vk-replay <capture dir> <out dir> [--scale N] [--msaa N] [--sync] [--eye SIZE] [--head X:Y:Z:YAW:PITCH:ROLL]
+// vk-replay --demo <out dir> [options]: the same with a made-up frame, checking the pictures (tests).
 //             [--gun X:Y:Z:YAW:PITCH] [--foveate] [--flat-only] [--repeat N] [--device N] [--cache DIR] [--scope] [--guns]
 #include <algorithm>
 #include <array>
@@ -68,10 +69,92 @@ static void write_guns(const gx::GpuFrame& f, const std::string& path) {
     fclose(o);
 }
 
+// --demo: a made-up gameplay frame (needs no game): a red box 2 units ahead over a checkered floor, a blue "gun" and a
+// green HUD bar.
+static std::unique_ptr<gx::GpuFrame> demo_frame() {
+    auto f = std::make_unique<gx::GpuFrame>();
+    auto t = std::make_shared<gx::Texture>();
+    t->w = t->h = 64; t->id = 1;
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) t->rgba.push_back((x ^ y) & 8 ? 0xFFFFFFFFu : 0xFFA0A0A0u);
+    f->textures.push_back(t);
+    auto state = [&](bool ortho, bool gun, bool blend) {
+        gx::GpuState st;
+        memset(static_cast<void*>(&st), 0, sizeof(st));
+        gx::DrawCfg& c = st.cfg;
+        c.stages = c.ntex = 1;
+        gx::StageCfg& s = c.st[0];
+        s.cenv = 15u << 12 | 8u << 8 | 10u << 4 | 15u | 1u << 19;             // texture * vertex color
+        s.aenv = 7u << 13 | 4u << 10 | 5u << 7 | 7u << 4 | 1u << 19;
+        s.tex_enabled = true;
+        for (int i = 0; i < 4; i++) s.swap_ras[i] = s.swap_tex[i] = i;
+        c.tex[0] = t.get();
+        c.wrap_s[0] = c.wrap_t[0] = 1; c.linear[0] = true; c.min_filter[0] = 4; c.su_s[0] = c.su_t[0] = 64;
+        c.atest_always = true;
+        c.z_enable = c.z_update = !ortho; c.z_func = 3;
+        c.blend = 0x18 | (blend ? 1u | 4u << 8 | 5u << 5 : 0u);
+        c.scissor_x1 = 639; c.scissor_y1 = 447;
+        const float zs = gun ? 800000.f : 16777215.f, vp[6] = {320, -224, zs, 662, 566, zs};
+        memcpy(st.vp, vp, sizeof(vp));
+        const float n = 0.1f, r = 4000.f, persp[6] = {1, 0, 1.333f, 0, -n / (r - n), -r * n / (r - n)}, flat[6] = {1, 0, 1, 0, 1, 0};
+        memcpy(st.proj, ortho ? flat : persp, sizeof(persp));
+        st.ortho = ortho;
+        f->states.push_back(st);
+    };
+    auto quad = [&](uint32_t si, const float p[4][3], uint32_t color, float uv) {
+        const gx::GpuState& st = f->states[si];
+        gx::GpuCmd c{};
+        c.type = gx::GpuCmd::DRAW;
+        c.state = si; c.vtx_off = uint32_t(f->vtx.size()); c.stride = 36; c.ntex = 1; c.vcount = 4;
+        c.idx_first = uint32_t(f->idx.size()); c.idx_count = 6;
+        for (int i = 0; i < 4; i++) {
+            float v[9];
+            if (st.ortho) { v[0] = p[i][0]; v[1] = p[i][1]; v[2] = p[i][2]; v[3] = 1; }
+            else { v[0] = p[i][0] * st.proj[0]; v[1] = p[i][1] * st.proj[2]; v[2] = p[i][2] * st.proj[4] + st.proj[5]; v[3] = -p[i][2]; }
+            memcpy(&v[4], &color, 4); memcpy(&v[5], &color, 4);
+            v[6] = i == 1 || i == 2 ? uv : 0.f; v[7] = i >= 2 ? uv : 0.f; v[8] = 1;
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(v);
+            f->vtx.insert(f->vtx.end(), b, b + 36);
+        }
+        for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) f->idx.push_back(k);
+        f->cmds.push_back(c);
+    };
+    gx::GpuCmd clear{};
+    clear.type = gx::GpuCmd::CLEAR; clear.w = 640; clear.h = 448; clear.color = 0xFF402010; clear.z = 0xFFFFFF; clear.cu = clear.au = clear.zu = true;
+    f->cmds.push_back(clear);
+    state(false, false, false); state(false, true, false); state(true, false, true);
+    const float floor[4][3] = {{-20, -1, -0.5f}, {20, -1, -0.5f}, {20, -1, -40}, {-20, -1, -40}};
+    const float box[4][3] = {{-0.4f, -0.4f, -2}, {0.4f, -0.4f, -2}, {0.4f, 0.4f, -2}, {-0.4f, 0.4f, -2}};
+    const float gun[4][3] = {{0.15f, -0.3f, -0.5f}, {0.25f, -0.3f, -0.5f}, {0.25f, -0.2f, -0.6f}, {0.15f, -0.2f, -0.6f}};
+    const float bar[4][3] = {{-0.9f, -0.9f, -0.5f}, {-0.4f, -0.9f, -0.5f}, {-0.4f, -0.8f, -0.5f}, {-0.9f, -0.8f, -0.5f}};
+    quad(0, floor, 0xFFB0B0B0, 20); quad(0, box, 0xFF0000FF, 1); quad(1, gun, 0xFFFF0000, 1); quad(2, bar, 0xFF00FF00, 1);
+    gx::GpuCmd show{};
+    show.type = gx::GpuCmd::COPY_XFB; show.w = 640; show.h = 448;
+    f->cmds.push_back(show);
+    f->vr.valid = true; f->vr.weapon = 1;
+    f->vr.cam[0] = f->vr.cam[5] = f->vr.cam[10] = 1;
+    return f;
+}
+// Share of the picture where one color (0 red, 1 green, 2 blue) dominates, and the middle of it (0..1).
+struct Blob { float share = 0, x = 0, y = 0; };
+static Blob find_blob(const std::vector<uint32_t>& px, int w, int h, int ch) {
+    Blob b;
+    size_t n = 0;
+    double sx = 0, sy = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const uint32_t c = px[size_t(y) * size_t(w) + size_t(x)];
+        const int v = int(c >> (8 * ch) & 255), a = int(c >> (8 * ((ch + 1) % 3)) & 255), d = int(c >> (8 * ((ch + 2) % 3)) & 255);
+        if (v > 100 && v > 2 * a && v > 2 * d) { n++; sx += x; sy += y; }
+    }
+    if (n) b = {float(n) / float(w) / float(h), float(sx / double(n)) / float(w), float(sy / double(n)) / float(h)};
+    return b;
+}
+static int g_failed = 0;
+static void check(const char* what, bool ok, float got) { printf("%s %s (%.4f)\n", ok ? "ok    " : "FAILED", what, got); g_failed += !ok; }
+
 int main(int argc, char** argv) {
     std::string in, out;
     int scale = 2, msaa = 1, eye = 1024, repeat = 1, skip_vr = 0;
-    bool foveate = false, scope = false, guns = false;
+    bool demo = false, foveate = false, scope = false, guns = false;
     float head[6] = {}, gun[6] = {0.2f, -0.25f, -0.4f, 0, 0, 0};
     VkrInit init;
     for (int i = 1; i < argc; i++) {
@@ -83,6 +166,7 @@ int main(int argc, char** argv) {
         else if (a == "--repeat") repeat = atoi(next());
         else if (a == "--device") init.device_index = atoi(next());
         else if (a == "--cache") init.cache_dir = next();
+        else if (a == "--demo") demo = init.sync_pipelines = true;
         else if (a == "--sync") init.sync_pipelines = true;
         else if (a == "--foveate") foveate = true;
         else if (a == "--scope") scope = true;
@@ -90,22 +174,23 @@ int main(int argc, char** argv) {
         else if (a == "--flat-only") skip_vr = 1;
         else if (a == "--head") sscanf(next(), "%f:%f:%f:%f:%f:%f", head, head + 1, head + 2, head + 3, head + 4, head + 5);
         else if (a == "--gun") sscanf(next(), "%f:%f:%f:%f:%f", gun, gun + 1, gun + 2, gun + 3, gun + 4);
-        else if (in.empty()) in = a;
+        else if (in.empty() && !demo) in = a;
         else out = a;
     }
-    if (in.empty() || out.empty()) { fprintf(stderr, "usage: vk-replay <capture dir> <out dir> [options]\n"); return 2; }
+    if ((in.empty() && !demo) || out.empty()) { fprintf(stderr, "usage: vk-replay <capture dir> <out dir> [options]\n"); return 2; }
     std::string err;
     if (!vkr_init(init, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     VkrSettings set;
     set.sx = set.sy = scale; set.msaa = msaa;
     vkr_set(set);
     std::vector<std::string> files;
-    for (auto& e : std::filesystem::directory_iterator(in)) files.push_back(e.path().string());
+    if (demo) { files.push_back(""); std::filesystem::create_directories(out); }
+    else for (auto& e : std::filesystem::directory_iterator(in)) files.push_back(e.path().string());
     std::sort(files.begin(), files.end());
     VkrImage eyes = vkr_make_image(eye, eye, 2, VK_FORMAT_R8G8B8A8_UNORM), hud = vkr_make_image(1280, 960, 1, VK_FORMAT_R8G8B8A8_UNORM),
              lens = vkr_make_image(512, 512, 1, VK_FORMAT_R8G8B8A8_UNORM);
     for (size_t n = 0; n < files.size(); n++) {
-        auto f = gx::gpu_load_captured_frame(files[n], err);
+        auto f = demo ? demo_frame() : gx::gpu_load_captured_frame(files[n], err);
         if (!f) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
         VrFrameTag tag = f->vr;
         if (guns) { char g[64]; snprintf(g, sizeof(g), "/guns_%05zu.txt", n); write_guns(*f, out + g); }
@@ -119,7 +204,14 @@ int main(int argc, char** argv) {
         int w, h;
         char name[64];
         snprintf(name, sizeof(name), "/out_%05zu.ppm", n);
-        if (vkr_read_flat(px, w, h)) write_ppm(out + name, px, w, h);
+        const bool flat_ok = vkr_read_flat(px, w, h);
+        if (flat_ok) write_ppm(out + name, px, w, h);
+        if (demo) {
+            const Blob r = flat_ok ? find_blob(px, w, h, 0) : Blob{}, g = flat_ok ? find_blob(px, w, h, 1) : Blob{};
+            check("window: box in the middle", std::fabs(r.x - .5f) < .01f && std::fabs(r.y - .5f) < .01f, r.x);
+            check("window: size of the box", std::fabs(r.share - .2f * .2667f) < .01f, r.share);
+            check("window: HUD bar", std::fabs(g.x - .175f) < .01f && std::fabs(g.y - .925f) < .01f, g.x);
+        }
         printf("frame %zu: %s weapon %d%s", n, tag.valid ? "gameplay" : "flat", tag.weapon, tag.dual ? " (two)" : "");
         if (tag.valid && !skip_vr) {
             VkrEyes e;
@@ -174,10 +266,26 @@ int main(int argc, char** argv) {
             }
             for (int k = 0; k < 2; k++) {
                 snprintf(name, sizeof(name), "/eye_%05zu_%c.ppm", n, k ? 'r' : 'l');
-                if (vkr_read_image(eyes, k, px)) write_ppm(out + name, px, eye, eye);
+                const bool got = vkr_read_image(eyes, k, px);
+                if (got) write_ppm(out + name, px, eye, eye);
+                if (demo) {  // the box is straight ahead of the head's middle: 38 mm * 1.2 units to the side of each eye, 2 away
+                    const Blob r = got ? find_blob(px, eye, eye, 0) : Blob{}, b = got ? find_blob(px, eye, eye, 2) : Blob{}, g = got ? find_blob(px, eye, eye, 1) : Blob{};
+                    const float x = (k ? -.019f : .019f) * .5f + (k ? .45f : .55f);
+                    check(k ? "right eye: box" : "left eye: box", std::fabs(r.x - x) < .004f && std::fabs(r.y - .5f) < .02f, r.x - x);
+                    check(k ? "right eye: size" : "left eye: size", std::fabs(r.share - .04f) < .006f, r.share);
+                    check(k ? "right eye: gun" : "left eye: gun", b.share > .0005f, b.share);
+                    // green: only the wheel's ring above the middle, not the HUD bar at the bottom left
+                    check(k ? "right eye: wheel, no HUD" : "left eye: wheel, no HUD", scope ? g.share == 0 : g.share > .0005f && std::fabs(g.y - .4f) < .03f, g.y);
+                }
             }
             snprintf(name, sizeof(name), "/hud_%05zu.ppm", n);
-            if (vkr_read_image(hud, 0, px)) write_ppm(out + name, px, 1280, 960, true);
+            const bool got = vkr_read_image(hud, 0, px);
+            if (demo) {
+                const Blob g = got ? find_blob(px, 1280, 960, 1) : Blob{}, r = got ? find_blob(px, 1280, 960, 0) : Blob{};
+                check("HUD layer: bar", std::fabs(g.x - .175f) < .01f && std::fabs(g.y - .925f) < .01f, g.x);
+                check("HUD layer: nothing else", r.share == 0 && got && px[0] == 0, r.share);
+            }
+            if (got) write_ppm(out + name, px, 1280, 960, true);
             snprintf(name, sizeof(name), "/lens_%05zu.ppm", n);
             if (scope && vkr_read_image(lens, 0, px)) write_ppm(out + name, px, 512, 512, true);
             vkr_take_gpu_time(ms, gn);
@@ -188,6 +296,7 @@ int main(int argc, char** argv) {
     auto st = vkr_stats();
     printf("%llu draws, %llu copies, %llu reinterpretations, %llu images\n", (unsigned long long)st.draws, (unsigned long long)st.tex_copies,
            (unsigned long long)st.reinterpretations, (unsigned long long)st.render_targets);
+    printf("%s\n", vkr_info().c_str());
     vkr_shutdown();
-    return 0;
+    return g_failed ? 1 : 0;
 }

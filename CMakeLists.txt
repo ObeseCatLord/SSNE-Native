@@ -23,6 +23,8 @@ if(MSVC)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
   add_compile_options(-Wall -Wno-unused-label -Wno-unused-variable)
+  # ARM64 computes like x86-64: char is signed, a * b + c is rounded twice (the game's arithmetic is written for that).
+  add_compile_options(-fsigned-char -ffp-contract=off)
 endif()
 
 # ---------------------------------------------------------------- core disc library
@@ -119,11 +121,12 @@ if(UNIX AND NOT APPLE)
   add_executable(gpu-replay tools/gpu_replay.cpp port/src/no_game_code.cpp)
   target_link_libraries(gpu-replay PRIVATE ssne-runtime ${CMAKE_DL_LIBS})
   set_target_properties(gpu-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-  if(SSNE_VULKAN)  # the same for the Vulkan renderer, with the views of a simulated headset
-    add_executable(vk-replay tools/vk_replay.cpp port/src/no_game_code.cpp)
-    target_link_libraries(vk-replay PRIVATE ssne-runtime)
-    set_target_properties(vk-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
-  endif()
+endif()
+# The same for the Vulkan renderer, with the views of a simulated headset. `vk-replay --demo` needs no captures (tests).
+if(SSNE_VULKAN)
+  add_executable(vk-replay tools/vk_replay.cpp port/src/no_game_code.cpp)
+  target_link_libraries(vk-replay PRIVATE ssne-runtime)
+  set_target_properties(vk-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 endif()
 
 # ---------------------------------------------------------------- third-party (fetched)

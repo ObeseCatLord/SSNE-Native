@@ -18,7 +18,7 @@ compiler = @CXX@
 compiler_flags =
 
 # Generated code
-cxxflags = -std=gnu++20 -O2 -DNDEBUG -w -g0 -fPIE -Ikit:include
+cxxflags = -std=gnu++20 -O2 -DNDEBUG -w -g0 -fsigned-char -ffp-contract=off -fPIE -Ikit:include
 
 # Final link: {objs} = the compiled game code; the rest is the prebuilt PC port (no game code). SDL loads X11,
 # Wayland, PipeWire/PulseAudio/ALSA and the gamepad libraries at run time, so only libGL is linked directly.

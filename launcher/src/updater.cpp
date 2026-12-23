@@ -31,7 +31,11 @@ const char* kLatestUrl = "https://api.github.com/repos/SashexSRB/SSNE-Native/rel
 const char* kAssetSuffix = "-Windows-x64.zip";
 const char* kLauncherName = "SSNE-Native.exe";
 #else
+#if defined(__aarch64__)
+const char* kAssetSuffix = "-Linux-aarch64.tar.gz";
+#else
 const char* kAssetSuffix = "-Linux-x86_64.tar.gz";
+#endif
 const char* kLauncherName = "SSNE-Native";
 #endif
 const char* kLeftovers = "update-leftovers.txt";

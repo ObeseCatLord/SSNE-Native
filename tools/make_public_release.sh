@@ -12,11 +12,12 @@ OUT=$1; LLVM=$2; SDLSRC=$3; IMGUISRC=$4
 [ -n "$OUT" ] && [ -n "$LLVM" ] || { echo "usage: $0 <out_dir> <llvm-mingw dir> [sdl2 src] [imgui src]"; exit 1; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=$ROOT/build-release-win
-EXTRA=""
-[ -n "$SDLSRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_SDL2=$SDLSRC"
-[ -n "$IMGUISRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUISRC"
-cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSSNE_VULKAN=OFF -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" \
-      -DLLVM_MINGW="$LLVM" -DSSNE_RECOMPILED_DIR= -DSSNE_BUILD_TESTS=OFF -DSSNE_PGO_PROFILE= $EXTRA >/dev/null
+set --  # (the arguments are kept above; this list may hold paths with spaces)
+[ -n "$SDLSRC" ] && set -- "$@" "-DFETCHCONTENT_SOURCE_DIR_SDL2=$SDLSRC"
+[ -n "$IMGUISRC" ] && set -- "$@" "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUISRC"
+cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" \
+      -DLLVM_MINGW="$LLVM" -DSSNE_RECOMPILED_DIR= -DSSNE_BUILD_TESTS=OFF -DSSNE_PGO_PROFILE= \
+      -DCMAKE_DISABLE_FIND_PACKAGE_glslang=ON "$@" >/dev/null
 # Profile-guided optimization of the runtime: the trained profile converted for this llvm-mingw (or none).
 PGO=$("$ROOT/tools/pgo_build_profile.sh" "$BUILD" "$LLVM/bin/llvm-profdata" "$BUILD/runtime.profdata") || PGO=
 cmake -S "$ROOT" -B "$BUILD" -DSSNE_PGO_PROFILE="$PGO" >/dev/null
@@ -31,6 +32,13 @@ cp -r "$ROOT/runtime/include/ssne" "$OUT/build-kit/include/"
 for f in main settings settings_menu png_write video xr vr; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.obj" "$OUT/build-kit/lib/port/$f.obj"; done
 cp "$BUILD/libssne-runtime.a" "$BUILD/libimgui.a" "$BUILD/libgc.a" "$OUT/build-kit/lib/"
 cp "$BUILD/_deps/sdl2-build/libSDL2main.a" "$BUILD/_deps/sdl2-build/libSDL2.a" "$OUT/build-kit/lib/"
+# The shader compiler as one library. (ar's scripts take no paths with spaces: work on copies, by name.)
+AR=$(cd "$LLVM" && pwd)/bin/llvm-ar
+rm -rf "$BUILD/merge"; mkdir "$BUILD/merge"
+find "$BUILD/_deps/glslang-build" -name 'lib*.a' -exec cp {} "$BUILD/merge/" \;
+(cd "$BUILD/merge" && { echo "create all.a"; for l in lib*.a; do echo "addlib $l"; done; echo save; echo end; } | "$AR" -M)
+mv "$BUILD/merge/all.a" "$OUT/build-kit/lib/libglslang-all.a"
+cp "$BUILD/_deps/glslang-src/LICENSE.txt" "$OUT/licenses/glslang-LICENSE.txt"
 "$STRIP" -g "$OUT"/build-kit/lib/*.a "$OUT"/build-kit/lib/port/*.obj
 
 cp "$ROOT/data/release/README.txt" "$ROOT/data/release/CHANGELOG.txt" "$ROOT/data/release/THIRD-PARTY-NOTICES.txt" "$ROOT/LICENSE.txt" "$OUT/"
