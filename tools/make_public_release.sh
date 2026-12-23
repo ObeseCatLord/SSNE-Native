@@ -29,7 +29,7 @@ cp "$BUILD/bin/SSNE-Native.exe" "$BUILD/bin/gctool.exe" "$ROOT/data/known_dumps.
 cp "$BUILD/bin/ssne-recomp.exe" "$ROOT/data/symbols/G3BE9G_r1.sym" "$ROOT/data/symbols/G3BP9G_r0.sym" "$ROOT/data/kit/kit.ini" "$OUT/build-kit/"
 "$STRIP" "$OUT/SSNE-Native.exe" "$OUT/gctool.exe" "$OUT/build-kit/ssne-recomp.exe"
 cp -r "$ROOT/runtime/include/ssne" "$OUT/build-kit/include/"
-for f in main settings settings_menu png_write video xr vr; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.obj" "$OUT/build-kit/lib/port/$f.obj"; done
+for f in main settings settings_menu png_write video xr vr cabin; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.obj" "$OUT/build-kit/lib/port/$f.obj"; done
 cp "$BUILD/libssne-runtime.a" "$BUILD/libimgui.a" "$BUILD/libgc.a" "$OUT/build-kit/lib/"
 cp "$BUILD/_deps/sdl2-build/libSDL2main.a" "$BUILD/_deps/sdl2-build/libSDL2.a" "$OUT/build-kit/lib/"
 # The shader compiler as one library. (ar's scripts take no paths with spaces: work on copies, by name.)

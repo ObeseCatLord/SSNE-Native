@@ -52,7 +52,7 @@ VERSION=$(sed -n 's/^version *= *//p' "$ROOT/data/kit/kit.ini")
 sed -e "s|@VERSION@|$VERSION|" -e "s|@CXX@|$CXX_BASE|" -e "s|@CXX_NAME@|$CXX_NAME|" -e "s|@CXX_DESC@|$CXX_DESC|" \
     "$ROOT/data/kit/kit-linux.ini.in" > "$OUT/build-kit/kit.ini"
 cp -r "$ROOT/runtime/include/ssne" "$OUT/build-kit/include/"
-for f in main settings settings_menu png_write video xr vr; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.o" "$OUT/build-kit/lib/port/$f.o"; done
+for f in main settings settings_menu png_write video xr vr cabin; do cp "$BUILD/CMakeFiles/ssne-port.dir/port/src/$f.cpp.o" "$OUT/build-kit/lib/port/$f.o"; done
 cp "$BUILD/libssne-runtime.a" "$BUILD/libimgui.a" "$BUILD/libgc.a" "$OUT/build-kit/lib/"
 cp "$BUILD/_deps/sdl2-build/libSDL2main.a" "$BUILD/_deps/sdl2-build/libSDL2.a" "$OUT/build-kit/lib/"
 # The shader compiler (static, built from source) as one library.
