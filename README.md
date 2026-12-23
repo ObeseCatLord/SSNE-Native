@@ -19,6 +19,7 @@ which made all of this possible. It adds a Linux version, fixes and PC-style con
   Formats: `.iso`, `.gcm`, or Dolphin's `.rvz`, `.wia`, `.gcz`, `.ciso` (no conversion needed).
   Do not ask for, share or download disc images.
 - **Linux** (64-bit x86, X11 or Wayland) or **Windows** 7 SP1 / 8.1 / 10 / 11 (64-bit).
+  ARM64 Linux (Steam Frame) works too; the game is built for it on a PC, see [docs/BUILDING.md](docs/BUILDING.md).
 - A GPU with **Vulkan 1.3** or **OpenGL 3.3** (VR needs Vulkan) and an up-to-date driver, and about **3 GB** of free disk space.
 - **Linux:** a C++ compiler, which builds the game on your PC. `clang` is recommended (faster), `g++` works too:
   `sudo pacman -S clang` (Arch), `sudo apt install clang` (Debian/Ubuntu), `sudo dnf install clang` (Fedora).

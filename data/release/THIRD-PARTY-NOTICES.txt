@@ -6,6 +6,8 @@ texts are in the licenses folder.
 
   SDL 2.30.9            Copyright (C) 1997-2024 Sam Lantinga              zlib license          licenses/SDL2-LICENSE.txt
   Dear ImGui 1.91.5     Copyright (c) 2014-2024 Omar Cornut               MIT license           licenses/DearImGui-LICENSE.txt
+  glslang 15.1.0        Copyright (C) The Khronos Group, 3Dlabs, others   BSD and others        licenses/glslang-LICENSE.txt
+  Vulkan and OpenXR headers (build only)  Copyright The Khronos Group Inc.  Apache 2.0 / MIT
   Erica One (font)      Copyright (c) 2011 LatinoType Limitada            SIL OFL 1.1           licenses/EricaOne-OFL.txt
   Outfit (font)         Copyright 2021 The Outfit Project Authors         SIL OFL 1.1           licenses/Outfit-OFL.txt
                         (launcher text; letters of the on-screen controller button icons)

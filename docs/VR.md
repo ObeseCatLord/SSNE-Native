@@ -43,8 +43,8 @@ is open.
 - Both eyes are drawn in one pass (`VK_KHR_multiview`).
 - Foveated rendering uses the fragment shading rate. With eye tracking (`XR_EXT_eye_gaze_interaction`) the sharp area
   follows the gaze; "Always" keeps it in the middle on headsets without it.
-- Steam Frame, streamed: the game runs on the PC through SteamVR like with any headset. Native: an ARM64 Linux build starts
-  in VR with the lighter "standalone headset" settings.
+- Steam Frame, streamed: the game runs on the PC through SteamVR like with any headset. Native: the ARM64 Linux build starts
+  in VR with the lighter "standalone headset" settings (see "Linux on ARM64" in [BUILDING.md](BUILDING.md)).
 
 ## Code
 

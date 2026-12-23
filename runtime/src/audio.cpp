@@ -30,10 +30,10 @@ namespace ssne {
 namespace {
 
 // ------------------------------------------------------------------ guest memory helpers
-inline uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, g_ram + (a & (kRamSize - 1)), 2); return __builtin_bswap16(v); }
-inline uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, g_ram + (a & (kRamSize - 1)), 4); return __builtin_bswap32(v); }
-inline void wr16(uint32_t a, uint16_t x) { x = __builtin_bswap16(x); memcpy(g_ram + (a & (kRamSize - 1)), &x, 2); }
-inline void wr32(uint32_t a, uint32_t x) { x = __builtin_bswap32(x); memcpy(g_ram + (a & (kRamSize - 1)), &x, 4); }
+inline uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, g_ram + (a & (kRamSize - 1)), 2); return SSNE_BSWAP16(v); }
+inline uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, g_ram + (a & (kRamSize - 1)), 4); return SSNE_BSWAP32(v); }
+inline void wr16(uint32_t a, uint16_t x) { x = SSNE_BSWAP16(x); memcpy(g_ram + (a & (kRamSize - 1)), &x, 2); }
+inline void wr32(uint32_t a, uint32_t x) { x = SSNE_BSWAP32(x); memcpy(g_ram + (a & (kRamSize - 1)), &x, 4); }
 inline uint8_t aram8(uint32_t a) { return aram()[a & 0x00FFFFFF]; }
 
 inline int16_t clamp16(int64_t v) { return int16_t(std::clamp<int64_t>(v, -32768, 32767)); }

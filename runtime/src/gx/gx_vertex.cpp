@@ -800,7 +800,7 @@ bool gpu_draw(uint8_t prim, int vat, const uint8_t* data, uint32_t count) {
             uint32_t idx = F.pf_size[i] == 1 ? p[F.pf_off[i]] : uint32_t(p[F.pf_off[i]]) << 8 | p[F.pf_off[i] + 1];
             uint32_t a = F.pf_array[i];
             uint32_t addr = (g.cp[0xA0 + a] & 0x03FFFFFF) + idx * (g.cp[0xB0 + a] & 0xFF);
-            if (addr < ssne::kRamSize - 64) __builtin_prefetch(ssne::g_ram + addr);
+            if (addr < ssne::kRamSize - 64) SSNE_PREFETCH(ssne::g_ram + addr);
         }
     };
     for (uint32_t v = 0; v < count && v < kAhead; v++) prefetch(v);

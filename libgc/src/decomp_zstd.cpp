@@ -1,5 +1,6 @@
 // Zstandard decoder (RFC 8878), used for RVZ images. Decodes whole frames into a caller buffer, so the window is
 // simply the output decoded so far.
+#include <bit>
 #include <cstring>
 #include <vector>
 
@@ -11,7 +12,7 @@ namespace {
 
 struct Error {};
 
-int highbit(uint32_t v) { return 31 - __builtin_clz(v); }
+int highbit(uint32_t v) { return 31 - std::countl_zero(v); }
 
 uint32_t le16(const uint8_t* p) { return p[0] | uint32_t(p[1]) << 8; }
 uint32_t le24(const uint8_t* p) { return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16; }

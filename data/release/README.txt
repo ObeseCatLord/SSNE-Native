@@ -19,7 +19,8 @@ HOW IT WORKS
   made from the game and are only for you.
 
 REQUIREMENTS
-  64-bit Windows 7 SP1, 8.1, 10 or 11; a GPU with OpenGL 3.3 (with an up-to-date graphics driver); about 3 GB of
+  64-bit Windows 7 SP1, 8.1, 10 or 11; a GPU with Vulkan 1.3 or OpenGL 3.3 (VR needs Vulkan; use an
+  up-to-date graphics driver); about 3 GB of
   free disk space; an internet connection the first time you install (for the compiler download only).
   Windows 7: if the compiler download fails, install the TLS 1.2 update for Windows (KB3140245) or download the
   file named in the error message with a web browser and put it in build-kit\downloads, then build again.

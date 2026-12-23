@@ -7,16 +7,19 @@
 #include <limits>
 
 #if defined(_MSC_VER)
+#include <intrin.h>
 #include <stdlib.h>
 #define SSNE_BSWAP16 _byteswap_ushort
 #define SSNE_BSWAP32 _byteswap_ulong
 #define SSNE_BSWAP64 _byteswap_uint64
 #define SSNE_NOINLINE __declspec(noinline)
+#define SSNE_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
 #else
 #define SSNE_BSWAP16 __builtin_bswap16
 #define SSNE_BSWAP32 __builtin_bswap32
 #define SSNE_BSWAP64 __builtin_bswap64
 #define SSNE_NOINLINE __attribute__((noinline))
+#define SSNE_PREFETCH(p) __builtin_prefetch(p)
 #endif
 
 struct PPCContext {

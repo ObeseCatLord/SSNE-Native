@@ -40,6 +40,7 @@ jobs:
       - name: Vulkan and VR pictures (software driver, validation layer)
         run: |
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          VK_LOADER_DEBUG=layer build/bin/vk-replay --demo pictures 2>&1 | grep -i "insert.*validation\|validation.*\.so" | head -3
           for o in "" "--msaa 4" "--foveate --scope"; do
             echo "== $o"; build/bin/vk-replay --demo pictures $o 2>&1 | tee -a demo.log
             test "${PIPESTATUS[0]}" = 0
@@ -164,5 +165,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cmake -B build -G "Visual Studio 17 2022" -A x64
-      - run: cmake --build build --config Release --parallel
+      - run: cmake --build build --config Release --parallel -- -v:m
       - run: ctest --test-dir build -C Release --output-on-failure

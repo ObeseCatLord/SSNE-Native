@@ -5,9 +5,10 @@ After updating, open the launcher and choose "Update Game" once: the game is reb
 engine (a few minutes, nothing is downloaded except, once, the new compiler - see "Compatibility").
 
 UNRELEASED
-  - VR (OpenXR, Linux): head tracking and motion controllers with 6 degrees of freedom. F12 > VR, or start the game
+  - VR (OpenXR, Windows and Linux): head tracking and motion controllers with 6 degrees of freedom. F12 > VR, or start the game
     with --vr. See docs/VR.md.
-  - Vulkan renderer (Linux), used first; OpenGL remains as the fallback (F12 > Graphics, or --renderer opengl).
+  - Vulkan renderer, used first; OpenGL remains as the fallback (F12 > Graphics, or --renderer opengl).
+  - Linux on ARM64 (Steam Frame): its own release package. docs/BUILDING.md says how to build the game for it on a PC.
 
 SSNE-NATIVE 1.2.7
   - More cheats (github.com/SashexSRB/SSNE-Native/issues/21), F12 > Cheats, single player:

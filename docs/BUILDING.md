@@ -1,6 +1,7 @@
 # Building
 
-Requirements: CMake ≥ 3.20, a C++20 compiler, Python 3 (tests only), Git (CMake fetches SDL2 2.30.9 and Dear ImGui 1.91.5).
+Requirements: CMake ≥ 3.20, a C++20 compiler, Python 3 (tests only), Git (CMake fetches SDL2 and Dear ImGui, and
+glslang and the Vulkan and OpenXR headers where the system has none; `-DSSNE_VULKAN=OFF` builds without Vulkan and VR).
 
 ## Windows — Visual Studio 2022
 ```bat
@@ -45,6 +46,21 @@ Same layout as the Windows release, but `build-kit/kit.ini` (from `data/kit/kit-
 C++ compiler instead of a download: `compiler = clang++` (or `g++`) is looked up in `PATH`. The script uses clang++
 if installed, else g++; set `CXX`/`CC` to choose. The launcher's Install Game then works exactly as on Windows.
 
+### Linux on ARM64 (Steam Frame)
+The same script on an ARM64 machine makes the ARM64 package. SteamOS has no C++ compiler, so the game itself is built on
+a PC, from your disc, with an ARM64 cross compiler (Debian/Ubuntu: `g++-aarch64-linux-gnu`, Arch: `aarch64-linux-gnu-gcc`):
+```sh
+tools/build_with_kit.py SSNE-Native-Linux-aarch64 game_data/sys/main.dol SSNE-Native-Linux-aarch64/SSNE-Native-Game \
+    --compiler aarch64-linux-gnu-g++ --recomp SSNE-Native-Linux-x86_64/build-kit/ssne-recomp
+```
+(`--disc G3BP9G` for the European version.) Copy the package with `SSNE-Native-Game` and your `game_data` to the
+headset and start `SSNE-Native-Game`; it starts in VR. The cross compiler's C library must not be newer than the
+headset's.
+
+### GitHub Actions
+`.github/workflows/build.yml` builds the Windows, Linux x86-64 and Linux ARM64 packages (no game code) and tests them on
+those systems with made-up discs and frames.
+
 ### Profile-guided optimization of the runtime (release packages)
 Both release scripts build the prebuilt runtime (`libssne-runtime.a`, the emulation side: graphics command and
 vertex processing, audio, timing) with profile-guided optimization when the compiler is clang: about 7% less CPU time
@@ -82,6 +98,9 @@ manual builds: `-DSSNE_PGO_GENERATE=ON` (instrument) and `-DSSNE_PGO_PROFILE=<fi
 Compiling the generated code takes a minute or two (32 translation units). Use `/bigobj` on MSVC; the CMake file already sets it.
 
 ## Tests
+`vk-replay --demo <out dir>` draws a made-up gameplay frame with the Vulkan renderer, for the window and for both eyes, and
+checks the pictures. `tools/ci_vr_session.sh` runs the game's window in VR against Monado's simulated headset.
+
 `tests/make_test_iso.py` builds synthetic discs, including a hand-assembled PowerPC program. CTest then checks that:
 the verifier accepts/rejects the right images, extraction works, and the **recompiled** test program computes correct
 results (bl/blr, bdnz, rlwinm incl. wrap masks, CR logic, floats, bctrl, switch jump tables, paired singles).
