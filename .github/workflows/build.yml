@@ -30,7 +30,7 @@ jobs:
           sudo apt-get install -qy --no-install-recommends clang lld llvm ninja-build pkg-config libgl-dev libegl-dev libgles-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev \
             libxkbcommon-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
-            libpipewire-0.3-dev libudev-dev libdbus-1-dev mesa-vulkan-drivers vulkan-validationlayers xvfb monado-service
+            libpipewire-0.3-dev libudev-dev libdbus-1-dev mesa-vulkan-drivers vulkan-validationlayers xvfb monado-service libopenxr1-monado
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
@@ -49,8 +49,10 @@ jobs:
       - name: Window and VR session (Monado's simulated headset)
         run: tools/ci_vr_session.sh build/bin/SSNE-Native-Game pictures-vr
       - name: Release package
+        if: ${{ !cancelled() }}
         run: tools/make_linux_release.sh release
       - name: Build a (made-up) game with the package
+        if: ${{ !cancelled() }}
         run: |
           python3 tools/build_with_kit.py release build/tests/test.dol kit_test --test-main tests/cpu_test_main.cpp
           ./kit_test build/tests/extracted
@@ -119,7 +121,7 @@ jobs:
 
   windows-test:
     name: Windows package on Windows
-    needs: [windows-package, linux]
+    needs: windows-package
     runs-on: windows-2022
     defaults: { run: { shell: bash } }
     steps:
@@ -128,8 +130,8 @@ jobs:
         with: { name: SSNE-Native-Windows-x64, path: release }
       - uses: actions/download-artifact@v4
         with: { name: tools-win, path: tools-win }
-      - uses: actions/download-artifact@v4
-        with: { name: testdata, path: testdata }
+      - name: Made-up disc
+        run: mkdir testdata; python tests/make_test_iso.py testdata; release/gctool.exe extract testdata/test.iso testdata/extracted
       - name: Compiler the launcher downloads
         run: |
           url=$(sed -n 's/^toolchain_url *= *//p' release/build-kit/kit.ini | tr -d '\r'); sum=$(sed -n 's/^toolchain_sha256 *= *//p' release/build-kit/kit.ini | tr -d '\r')
@@ -165,5 +167,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cmake -B build -G "Visual Studio 17 2022" -A x64
-      - run: cmake --build build --config Release --parallel -- -v:m
+      - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
