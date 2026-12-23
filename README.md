@@ -127,7 +127,7 @@ F12 › Gamepad has a "GameCube layout" button, rumble settings and the on-scree
   remote players' controllers show up like your own.
 - **Sharpest image:** F12 › Graphics › Internal resolution › Native renders at exactly your screen or window
   resolution (e.g. 1920x1080 in widescreen gameplay on a 1080p screen); Automatic picks a multiple of 640x448.
-- **Pause in the background** (on by default): switching to another window pauses and silences the game.
+- **Pause in the background** (on by default): switching to another window pauses and silences the game. In VR: taking the headset off or opening its system menu.
 - **Graphics thread and GPU vertex processing:** the game's graphics commands are processed on their own CPU thread,
   in parallel with the game (like the console's GPU), and texture coordinates and lighting are computed on the GPU.
   If something looks wrong that didn't before, set `gx_thread = 0` or `gpu_vertex = 0` in `settings.ini` and restart,

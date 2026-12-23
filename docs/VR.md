@@ -15,7 +15,7 @@ No keyboard is needed.
 | Grips | Jump | Back |
 | Left stick | Walk, drive | Move |
 | Right stick | Turn; up / down: previous / next weapon | |
-| Wheel button, held | Weapon wheel | X (left), Y (right) |
+| Wheel button, held | Weapon wheel | X (left), Y (right); also a stick pressed |
 | Menu button | Pause; held: VR options | Back to the game |
 | Both sticks pressed | Recenter | |
 | Stick pressed and tilted | Left: D-pad, right: C-stick | same |
@@ -32,6 +32,11 @@ load and the VR options. In the options, point and pull the trigger; the sticks 
 | Windows Mixed Reality | other trigger | left menu | press a trackpad | right menu |
 
 Hold the sniper rifle to your eye to look through its scope; the zoom button changes the magnification.
+
+In vehicles the camera follows the vehicle and you look around freely.
+
+"Pause in the background" (F12 settings, on by default) also pauses the game while the headset is off or its system menu
+is open.
 
 ## Rendering
 

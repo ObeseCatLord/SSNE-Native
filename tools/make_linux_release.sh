@@ -22,13 +22,13 @@ CXX_BASE=$(basename "$CXX_PATH")
 CXX_DESC=$("$CXX_PATH" --version | head -1)
 case "$CXX_BASE" in *clang*) CXX_NAME="Clang (clang++)";; *) CXX_NAME="GCC (g++)";; esac
 
-EXTRA=""
-[ -n "$SDLSRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_SDL2=$SDLSRC"
-[ -n "$IMGUISRC" ] && EXTRA="$EXTRA -DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUISRC"
+set --  # (the arguments are kept above; this list may hold paths with spaces)
+[ -n "$SDLSRC" ] && set -- "$@" "-DFETCHCONTENT_SOURCE_DIR_SDL2=$SDLSRC"
+[ -n "$IMGUISRC" ] && set -- "$@" "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUISRC"
 # PIE everywhere, so the kit links the same way whatever the distribution's compiler defaults are.
 cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX_PATH" \
       -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSSNE_RECOMPILED_DIR= -DSSNE_BUILD_TESTS=OFF -DSSNE_PGO_PROFILE= \
-      -DCMAKE_DISABLE_FIND_PACKAGE_glslang=ON $EXTRA >/dev/null
+      -DCMAKE_DISABLE_FIND_PACKAGE_glslang=ON "$@" >/dev/null
 # Profile-guided optimization of the runtime (clang only): the trained profile converted for this compiler, with
 # the llvm-profdata of the same version (LLVM_PROFDATA overrides).
 PGO=
@@ -56,9 +56,11 @@ for f in main settings settings_menu png_write video xr vr; do cp "$BUILD/CMakeF
 cp "$BUILD/libssne-runtime.a" "$BUILD/libimgui.a" "$BUILD/libgc.a" "$OUT/build-kit/lib/"
 cp "$BUILD/_deps/sdl2-build/libSDL2main.a" "$BUILD/_deps/sdl2-build/libSDL2.a" "$OUT/build-kit/lib/"
 # The shader compiler (static, built from source) as one library.
-{ echo "create $OUT/build-kit/lib/libglslang-all.a"
-  find "$BUILD/_deps/glslang-build" -name 'lib*.a' | sed 's/^/addlib /'
-  echo save; echo end; } | ar -M
+# (ar's scripts take no paths with spaces: work on copies, by name.)
+rm -rf "$BUILD/merge"; mkdir "$BUILD/merge"
+find "$BUILD/_deps/glslang-build" -name 'lib*.a' -exec cp {} "$BUILD/merge/" \;
+(cd "$BUILD/merge" && { echo "create all.a"; for l in lib*.a; do echo "addlib $l"; done; echo save; echo end; } | ar -M)
+mv "$BUILD/merge/all.a" "$OUT/build-kit/lib/libglslang-all.a"
 cp "$BUILD/_deps/glslang-src/LICENSE.txt" "$OUT/licenses/glslang-LICENSE.txt"
 strip -g "$OUT"/build-kit/lib/*.a "$OUT"/build-kit/lib/port/*.o
 

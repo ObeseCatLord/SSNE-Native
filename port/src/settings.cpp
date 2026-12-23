@@ -586,7 +586,7 @@ bool save_settings(const Settings& s, const std::string& path) {
     o << "vr_mirror = " << (s.vr_mirror ? 1 : 0) << "    # left eye in the window\n";
     o << "[general]\n";
     o << "pause_in_menu = " << (s.pause_in_menu ? 1 : 0) << "\n";
-    o << "pause_unfocused = " << (s.pause_unfocused ? 1 : 0) << "    # pause while the window is in the background\n";
+    o << "pause_unfocused = " << (s.pause_unfocused ? 1 : 0) << "    # pause while the window is in the background (VR: headset off, or its system menu open)\n";
     o << "skip_intros = " << (s.skip_intros ? 1 : 0) << "    # start at the main menu\n";
     o << "state_slot = " << s.state_slot << "    # save state slot for F5 (save) / F9 (load), 1-5\n";
     namespace fs = std::filesystem;

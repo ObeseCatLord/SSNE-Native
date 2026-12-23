@@ -591,7 +591,7 @@ void update_prompts() {
         const bool index = is("index"), frame = is("frame"), faces = !index && !is("vive_controller") && !is("motion_controller") && !is("odyssey") && !is("simple");
         const uint8_t fire = g_set.vr_left_handed ? ssne::XB_LT : ssne::XB_RT, other = g_set.vr_left_handed ? ssne::XB_RT : ssne::XB_LT;
         const uint8_t use = index ? ssne::XB_B : faces ? ssne::XB_A : ssne::XB_MENU, wheel = faces ? ssne::XB_B : ssne::GLYPH_GC;
-        const uint8_t m[7] = {fire, ssne::XB_LB, uint8_t(frame ? ssne::GLYPH_DPAD_LEFT : faces ? ssne::XB_Y : ssne::GLYPH_GC), wheel, uint8_t(frame ? ssne::XB_Y : ssne::GLYPH_GC), ssne::XB_LB, fire};
+        const uint8_t m[7] = {fire, ssne::XB_LB, uint8_t(frame ? ssne::GLYPH_DPAD_LEFT : faces ? ssne::XB_Y : ssne::XB_LS), uint8_t(faces ? ssne::XB_B : ssne::XB_RS), ssne::XB_LB, ssne::XB_LB, fire};  // (Z closes NETRICSA: so does going back)
         const uint8_t g[7] = {use, other, ssne::XB_RS, ssne::XB_RS, uint8_t(frame ? ssne::XB_Y : wheel), ssne::XB_RB, fire};
         ssne::set_button_prompts(m, g);
         return;
@@ -1667,8 +1667,13 @@ int main(int argc, char** argv) {
         }
         update_rumble();
         bool background = !g_focused && g_set.pause_unfocused && !g_vr_live;
+#ifdef SSNE_VULKAN
+        const bool away = g_vr_live && g_set.pause_unfocused && !xf.input.focused;  // headset off, or its system menu is open
+#else
+        constexpr bool away = false;
+#endif
         // A save / load requested from the menu needs the game to reach its next frame: don't hold it meanwhile.
-        ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || background);
+        ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || background || away);
         handle_state_result();
         if (background) SDL_Delay(15);  // nothing to show: keep the CPU/GPU mostly idle
         update_prompts();

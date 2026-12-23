@@ -333,6 +333,7 @@ std::string read_file(const std::string& path) {
     }
     return t;
 }
+std::unordered_map<std::string, VkPipeline> g_fixed;  // fixed_pipeline (owned by g_pipes)
 constexpr const char* kPipesHeader = "ssne-vk-pipelines 1";
 
 } // namespace
@@ -411,9 +412,7 @@ VkPipeline pipeline_for(const std::string& key) {
 }
 
 VkPipeline fixed_pipeline(const FixedKey& k, const char* vs, const char* fs) {
-    static std::unordered_map<std::string, VkPipeline> made;
-    static VkDevice dev = VK_NULL_HANDLE;
-    if (dev != g_ctx.device) { made.clear(); dev = g_ctx.device; }
+    auto& made = g_fixed;
     std::string key(reinterpret_cast<const char*>(&k), sizeof(k));
     key.append(reinterpret_cast<const char*>(&fs), sizeof(fs));
     auto it = made.find(key);
@@ -470,6 +469,7 @@ void shaders_shutdown() {
     shaders_save();
     for (auto& [k, p] : g_pipes) if (VkPipeline v = p->pipe.load()) vkDestroyPipeline(g_ctx.device, v, nullptr);
     g_pipes.clear();
+    g_fixed.clear();
     vkDestroyPipelineCache(g_ctx.device, g_pcache, nullptr);
     vkDestroyPipelineLayout(g_ctx.device, g_layout, nullptr);
     g_pcache = VK_NULL_HANDLE; g_layout = VK_NULL_HANDLE;

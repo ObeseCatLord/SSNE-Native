@@ -505,7 +505,9 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
         if (g_hold_all) return;
         g_pad.a = any_trigger || in.use || in.jump;
         g_pad.b = in.reload || in.hand[0].squeeze || in.hand[1].squeeze;
-        g_pad.x = in.hand[0].wheel; g_pad.y = in.hand[1].wheel;  // (Add / Delete Player)
+        // (Add / Delete Player, Default Settings: a wheel button, or a stick pressed straight down)
+        auto press = [&](int h) { return in.hand[h].stick_click && !in.hand[1 - h].stick_click && std::hypot(in.hand[h].stick[0], in.hand[h].stick[1]) < .4f; };
+        g_pad.x = in.hand[0].wheel || press(0); g_pad.y = in.hand[1].wheel || press(1);
     }
 }
 

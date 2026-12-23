@@ -500,7 +500,7 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
             {"Menu button", "Pause; hold: these settings (tap to close them)"},
             {"Both sticks pressed", "Recenter"},
             {"Stick pressed + tilted", "Left: D-pad. Right: C-stick"},
-            {"Wheel buttons in menus", "Left: X, right: Y (add / delete player)"},
+            {"Wheel button or stick press in menus", "Left: X, right: Y (add / delete player, default settings)"},
             {"In these settings", "Point and pull the trigger; sticks scroll; grip: right click"},
             {"Touch, Pico, Reverb", "X zoom / reload, A use, Y / B weapon wheel, left menu button"},
             {"Steam Frame", "D-pad down or X zoom / reload, A use, Y NETRICSA, D-pad left or B weapon wheel, View / Menu"},
@@ -697,7 +697,7 @@ bool draw_menu(Settings& s, const MenuInfo& info) {
     ch |= ImGui::Checkbox("Pause in this menu", &s.pause_in_menu);
     ImGui::SameLine();
     ch |= ImGui::Checkbox("Pause in the background", &s.pause_unfocused);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause and silence the game while its window isn't focused (Alt+Tab).");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause and silence the game while its window isn't focused (Alt+Tab), or in VR while the headset is off.");
     ImGui::SameLine();
     ch |= ImGui::Checkbox("Skip intros", &s.skip_intros);
     if (ImGui::IsItemHovered())
