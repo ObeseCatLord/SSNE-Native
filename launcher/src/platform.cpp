@@ -60,7 +60,8 @@ std::string open_file_dialog(const char* title) {
         if (!p) continue;
         char buf[4096] = {};
         bool got = fgets(buf, sizeof(buf), p) != nullptr;
-        pclose(p);
+        const int st = pclose(p);
+        if (!got && WIFEXITED(st) && WEXITSTATUS(st) != 127) return {};  // cancelled (127: not installed)
         if (got) {
             std::string s(buf);
             while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
@@ -204,6 +205,7 @@ bool download(const std::string& url, const std::string& path,
     if (!ses) ses = WinHttpOpen(L"SSNE-Native-Launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) { error = "WinHttpOpen failed"; return false; }
+    WinHttpSetTimeouts(ses, 10000, 10000, 15000, 30000);  // resolve, connect, send, receive (ms)
     {   // Windows 7 / 8.0: WinHTTP offers only TLS 1.0 by default (GitHub needs 1.2; KB3140245 adds it). Asking for
         // 1.2 explicitly works there once that update is installed, and is harmless on newer Windows.
         DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1 |
@@ -283,7 +285,7 @@ void release(Process* p) { delete p; }
 bool download(const std::string& url, const std::string& path,
               const std::function<bool(uint64_t, uint64_t)>& progress, std::string& error) {
     // Uses curl if available (the Windows launcher downloads natively).
-    Process* p = spawn({"/usr/bin/curl", "-fsSL", "-o", path, url}, ".", path + ".log", error);
+    Process* p = spawn({"/usr/bin/curl", "-fsSL", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "-o", path, url}, ".", path + ".log", error);
     if (!p) return false;
     int code = 1;
     while (!poll(p, code)) {

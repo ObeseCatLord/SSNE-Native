@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <string>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -24,6 +26,7 @@
 #include "ssne/gx.h"
 #include "ssne/input.h"
 #include "ssne/ppc_context.h"
+#include "ssne/runtime.h"
 #include "ssne/scheduler.h"
 
 namespace fs = std::filesystem;
@@ -409,6 +412,12 @@ bool disc_read(uint64_t offset, uint8_t* dst, uint32_t len) {
         std::ifstream in(it->file, std::ios::binary);
         in.seekg(std::streamoff(a - it->offset));
         in.read(reinterpret_cast<char*>(dst + (a - offset)), std::streamsize(b - a));
+        if (uint64_t(in.gcount()) != b - a) {  // the game gets zeros and may stop later: say why
+            static std::set<std::string> told;
+            const auto name = it->file.u8string();
+            std::string n(name.begin(), name.end());
+            if (told.insert(n).second) log_message("[disc] CAN'T READ " + n + " (missing or damaged; reinstall the game's files with the launcher)");
+        }
         any = true;
         intro_skip_file_read(reinterpret_cast<const char*>(it->file.filename().u8string().c_str()));
     }

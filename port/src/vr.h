@@ -22,7 +22,9 @@ struct Requests { bool menu = false, save = false, load = false; };
 
 void begin_session(const Settings& s);  // (again) in the headset: recenters
 void update(const xr::Frame& f, const Settings& s, bool menu_open);  // once per headset frame, before the game's input
+bool behind_menu();                     // the level is still shown around the pause menu
 bool playing();                         // first-person gameplay in 3D: no flat image needed
+bool weapon_left(const Settings& s);     // the left hand holds the weapon
 const Pad& pad();
 std::string pad_line();                 // what is pressed, as text (development)
 Requests take_requests();

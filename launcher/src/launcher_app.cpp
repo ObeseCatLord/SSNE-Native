@@ -66,12 +66,13 @@ LauncherApp::LauncherApp(bool updated) {
     if (cfg_.check_updates && !getenv("SSNE_NO_UPDATE_CHECK"))
         update_check_ = std::thread([this] {
             std::string err;
-            if (updater::check(update_, err)) update_found_ = true;
+            if (updater::check(update_, base_dir_, [this] { return !closing_.load(); }, err)) update_found_ = true;
         });
 }
 
 LauncherApp::~LauncherApp() {
     cancel_ = true;
+    closing_ = true;
     join_worker();
     if (update_check_.joinable()) update_check_.join();
 }
@@ -134,10 +135,19 @@ void LauncherApp::start_verify() {
     prog_done_ = 0; prog_total_ = 1;
     phase_ = Phase::Verifying;
     worker_ = std::thread([this, path] {
-        auto r = gc::verify_disc(path, known_, [this](uint64_t d, uint64_t t) {
-            prog_done_ = d; prog_total_ = t ? t : 1;
-            return !cancel_.load();
-        });
+        decltype(result_) r;
+        try {
+            r = gc::verify_disc(path, known_, [this](uint64_t d, uint64_t t) {
+                prog_done_ = d; prog_total_ = t ? t : 1;
+                return !cancel_.load();
+            });
+        } catch (const std::exception& e) {  // a damaged image
+            std::lock_guard<std::mutex> lk(mu_);
+            message_ = std::string("The image can't be read (") + e.what() + ").";
+            message_is_error_ = true;
+            phase_ = Phase::Idle;
+            return;
+        }
         std::lock_guard<std::mutex> lk(mu_);
         result_ = r;
         have_result_ = true;
@@ -181,13 +191,20 @@ void LauncherApp::start_install() {
     worker_ = std::thread([this, path, extract] {
         std::string err;
         if (extract) {
-            bool ok = false;
-            if (auto d = gc::Disc::open(path, err)) {
-                ok = d->extract(data_dir_, err, [this](uint64_t dn, uint64_t t) {
-                    prog_done_ = dn; prog_total_ = t ? t : 1;
-                    return !cancel_.load();
-                });
+            {   // The files are replaced in place: until all are there, nothing is installed.
+                std::lock_guard<std::mutex> lk(mu_);
+                cfg_.installed = false;
+                cfg_.save(config_path_);
             }
+            bool ok = false;
+            try {
+                if (auto d = gc::Disc::open(path, err)) {
+                    ok = d->extract(data_dir_, err, [this](uint64_t dn, uint64_t t) {
+                        prog_done_ = dn; prog_total_ = t ? t : 1;
+                        return !cancel_.load();
+                    });
+                }
+            } catch (const std::exception& e) { err = std::string("the image can't be read (") + e.what() + ")"; }
             std::lock_guard<std::mutex> lk(mu_);
             if (!ok) {
                 message_ = "Install failed: " + err;
@@ -238,7 +255,8 @@ void LauncherApp::launch_game() {
         return;
     }
     std::vector<std::string> args{"--data", data_dir_};
-    if (cfg_.fullscreen) args.push_back("--fullscreen");
+    args.push_back(cfg_.fullscreen ? "--fullscreen" : "--windowed");
+    if (cfg_.vr) args.push_back("--vr");
     std::string err;
     if (!platform::launch(exe, args, base_dir_, err)) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -279,6 +297,7 @@ void LauncherApp::activate(int item) {
     case ITEM_DISC: browse(); break;
     case ITEM_INSTALL: start_install(); break;
     case ITEM_FULLSCREEN: cfg_.fullscreen = !cfg_.fullscreen; cfg_.save(config_path_); break;
+    case ITEM_VR: cfg_.vr = !cfg_.vr; cfg_.save(config_path_); break;
     case ITEM_CLOSE: cfg_.close_on_launch = !cfg_.close_on_launch; cfg_.save(config_path_); break;
     case ITEM_QUIT: quit_ = true; break;
     }
@@ -432,6 +451,7 @@ void LauncherApp::draw_menu(ImVec2 p0, ImVec2 p1) {
         {ITEM_DISC, "Select Disc", big, nullptr},
         {ITEM_INSTALL, !installed ? "Install Game" : game_outdated() ? "Update Game" : (kit_present_ && !game_ready()) ? "Build Game" : "Reinstall", big, nullptr},
         {ITEM_FULLSCREEN, "Fullscreen", small, cfg_.fullscreen ? "ON" : "OFF"},
+        {ITEM_VR, "VR Headset", small, cfg_.vr ? "ON" : "OFF"},
         {ITEM_CLOSE, "Close On Launch", small, cfg_.close_on_launch ? "ON" : "OFF"},
         {ITEM_QUIT, "Quit", big, nullptr},
     };

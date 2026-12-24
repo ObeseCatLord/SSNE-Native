@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "ssne/ppc_context.h"
+#include "ssne/runtime.h"
 #include "ssne/scheduler.h"
 
 namespace fs = std::filesystem;
@@ -55,15 +56,23 @@ struct MemCard {
     bool interrupt_set = false;
     uint8_t prog[128] = {};
     uint64_t writes = 0;
+    uint64_t writes_at_load = 0;  // `writes` after the last save state was loaded
+    bool backed_up = false;       // the image was kept before a save state changed it
+    bool failing = false;         // the last write to the image file failed (reported once)
 
     uint32_t mask() const { return uint32_t(data.size()) - 1; }
 
-    void flush(uint32_t off, uint32_t len) {  // write-through to the image file
+    bool flush(uint32_t off, uint32_t len) {  // write-through to the image file
         writes++;
         std::fstream f(fs::u8path(path), std::ios::in | std::ios::out | std::ios::binary);
-        if (!f) return;
         f.seekp(off);
         f.write(reinterpret_cast<const char*>(data.data() + off), len);
+        f.close();
+        const bool ok = !f.fail();
+        if (!ok && !failing) log_message("[exi] CAN'T WRITE the memory card image " + path + " (disk full or read-only?): saves will be lost");
+        if (ok && failing) log_message("[exi] the memory card image can be written again");
+        failing = !ok;
+        return ok;
     }
     void read(uint32_t addr, uint32_t len, uint8_t* dst) const {
         for (uint32_t i = 0; i < len; i++) dst[i] = data[(addr + i) & mask()];
@@ -72,7 +81,7 @@ struct MemCard {
         addr &= mask();
         len = std::min<uint32_t>(len, uint32_t(data.size()) - addr);
         memcpy(data.data() + addr, src, len);
-        flush(addr, len);
+        if (!flush(addr, len)) status |= MC_PROGERROR;  // the game then says that saving failed
     }
 
     // Called when the chip select goes low (end of a command): erase/program take effect.
@@ -83,7 +92,7 @@ struct MemCard {
             if (position > 2) {
                 uint32_t a = address & mask() & ~(kSector - 1);
                 memset(data.data() + a, 0xFF, kSector);
-                flush(a, kSector);
+                if (!flush(a, kSector)) status |= MC_ERASEERROR;
                 status = uint8_t((status | MC_READY) & ~MC_BUSY);
                 interrupt_set = true;
                 return true;
@@ -355,6 +364,10 @@ bool load_card(MemCard& c, const std::string& path, uint32_t mbit) {
             c.data.resize(size_t(sz));
             std::ifstream in(p, std::ios::binary);
             in.read(reinterpret_cast<char*>(c.data.data()), std::streamsize(sz));
+            if (uint64_t(in.gcount()) != sz) {  // (zeros would look like a damaged card, which the game offers to format)
+                log_message("[exi] can't read the memory card image " + path + "; playing without a memory card");
+                return false;
+            }
             if (std::all_of(c.data.begin(), c.data.begin() + kSector, [](uint8_t b) { return b == 0xFF; })) {
                 format_card(c.data, c.size_mbit, 0, g_ipl);  // blank image: format it
                 c.flush(0, uint32_t(c.data.size()));
@@ -370,9 +383,20 @@ bool load_card(MemCard& c, const std::string& path, uint32_t mbit) {
     // New card: formatted for this console (a blank card would read as "damaged" to the game).
     c.data.assign(size_t(want), 0xFF);
     format_card(c.data, mbit, 0, g_ipl);
-    std::ofstream out(p, std::ios::binary);
-    if (!out) { fprintf(stdout, "[exi] can't create memory card image %s\n", path.c_str()); return false; }
-    out.write(reinterpret_cast<const char*>(c.data.data()), std::streamsize(want));
+    const fs::path part = fs::u8path(path + ".part");  // (a half-written image would be refused at the next start)
+    {
+        std::ofstream out(part, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(c.data.data()), std::streamsize(want));
+        out.close();
+        if (out.fail()) ec = std::make_error_code(std::errc::io_error);
+        else fs::rename(part, p, ec);
+    }
+    if (ec) {
+        std::error_code ignored;
+        fs::remove(part, ignored);
+        log_message("[exi] can't create the memory card image " + path + "; playing without a memory card");
+        return false;
+    }
     fprintf(stdout, "[exi] created memory card A: %s (%u Mbit, %u blocks)\n", path.c_str(), mbit, mbit * 16 - 5);
     return true;
 }
@@ -596,16 +620,21 @@ bool exi_state_load(StateReader& r) {
         return r.ok;
     }
     // The card goes back to its contents at the time of the state (the game's cached directory must match it).
-    // The image as it was before loading is kept next to it.
-    {
+    // The image as it was before loading is kept next to it, and the one kept before that. Loading again without
+    // saving in the game in between keeps them: the card then only holds what the last state put there.
+    if (c->data != tmp.data && (!c->backed_up || c->writes != c->writes_at_load)) {
         std::error_code ec;
-        fs::path p = fs::u8path(c->path);
-        fs::copy_file(p, fs::u8path(c->path + ".before-state-load.bak"), fs::copy_options::overwrite_existing, ec);
+        const fs::path p = fs::u8path(c->path), bak = fs::u8path(c->path + ".before-state-load.bak");
+        if (fs::exists(bak, ec)) fs::rename(bak, fs::u8path(c->path + ".before-state-load.2.bak"), ec);
+        fs::copy_file(p, bak, fs::copy_options::overwrite_existing, ec);
+        c->backed_up = !ec;
+        if (ec) log_message("[state] couldn't back up the memory card before loading the state: " + ec.message());
     }
     c->command = tmp.command; c->position = tmp.position; c->address = tmp.address; c->status = tmp.status;
     c->interrupt_switch = tmp.interrupt_switch; c->interrupt_set = iset != 0;
     memcpy(c->prog, tmp.prog, sizeof(c->prog));
     if (c->data != tmp.data) { c->data.swap(tmp.data); c->flush(0, uint32_t(c->data.size())); }
+    c->writes_at_load = c->writes;
     return r.ok;
 }
 

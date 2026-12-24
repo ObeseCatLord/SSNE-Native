@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <unordered_map>
 #include <map>
 #include <vector>
@@ -40,7 +41,7 @@ void log_message(const std::string& line) {
 }
 
 static std::vector<uint8_t> slurp(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), {});
 }
 
@@ -105,7 +106,11 @@ std::string guest_format(PPCContext& ctx, uint32_t fmt_addr, int first_gpr) {
         if (fmt[i] != '%') { out += fmt[i]; continue; }
         size_t j = i + 1;
         while (j < fmt.size() && strchr("-+ #0", fmt[j])) j++;
-        if (j < fmt.size() && fmt[j] == '*') j++;
+        if (j < fmt.size() && fmt[j] == '*') {  // the width is an argument
+            const std::string width = std::to_string(std::clamp(int32_t(next_int()), -400, 400));
+            fmt.replace(j, 1, width);
+            j += width.size();
+        }
         while (j < fmt.size() && isdigit(uint8_t(fmt[j]))) j++;
         if (j < fmt.size() && fmt[j] == '.') { j++; while (j < fmt.size() && isdigit(uint8_t(fmt[j]))) j++; }
         while (j < fmt.size() && strchr("hlLqjzt", fmt[j])) j++;
@@ -1023,6 +1028,10 @@ bool g_scaled_forced = false;
 
 bool cheat_mode_allowed() { return mem_read32(kGameMode) == 0; }  // single player
 
+bool g_vr_ok = false;  // the VR hooks (and the addresses they use) fit this release of the game
+// The level's player: not one of a level that was left (its memory is used for something else by now).
+bool player_exists(uint32_t player) { return player && (!g_vr_ok || player == mem_read32(0x802D8948)); }  // (kPlayerPtr)
+
 // Sets the cheats in effect (lift = false) or gives the game back its own values (lift = true). Game thread.
 void cheats_frame(bool lift) {
     if (!g_cheats_ok.load()) return;
@@ -1042,7 +1051,7 @@ void cheats_frame(bool lift) {
         }
     }
     for (int p = 0; p < 4; p++) {
-        uint32_t player = g_port_player[p];
+        uint32_t player = player_exists(g_port_player[p]) ? g_port_player[p] : 0;
         bool recent = player && now_ms() - g_port_player_ms[p] <= 1000;
         uint32_t inv = player ? mem_read32(player + 0x5E8) : 0;
         if (inv < 0x80000000u || inv >= 0x817FFF00u) inv = 0;
@@ -1107,6 +1116,7 @@ void cheats_frame(bool lift) {
     }
     // flying
     bool fly = allowed && (bits & 16) && player;
+    if (g_fly_player && !player_exists(g_fly_player)) g_fly_player = 0;  // (another level: nothing to give back)
     if (g_fly_player && (!fly || g_fly_player != player)) {
         uint32_t fp = g_fly_player;
         uint32_t allow = mem_read32(fp + 0x358);
@@ -1198,15 +1208,14 @@ VrAimHook g_vr_hooks[] = {
     {0x800C4534, {0x9421FFC0u, 0x7C0802A6u, 0xBFC10038u, 0x90010044u, 0x81630368u, 0x7C9E2378u}, hle_vr_shot_up, nullptr},
     {0x800C44B4, {0x9421FFF8u, 0x7C0802A6u, 0x9001000Cu, 0x4BFEE3D1u, 0x8001000Cu, 0x7C0803A6u}, hle_vr_shot_angles, nullptr},
 };
-bool g_vr_ok = false;
 std::mutex g_vr_mutex;  // guards g_vr_in, g_vr_state and the tags
 VrGameInput g_vr_in;
 VrGameState g_vr_state;
 VrFrameTag g_vr_tags[64];
 uint32_t g_vr_seq = 0;
 VrFrameTag g_vr_frame;       // the frame being drawn (guest thread)
-int64_t g_vr_fire_ms = 0;
-uint32_t g_vr_shots = 0;
+int64_t g_vr_fire_ms[2] = {};
+uint32_t g_vr_shots[2] = {};
 float g_vr_turned = 0;                   // turns of the game's own so far (guest thread)
 float g_vr_walk_x = 0, g_vr_walk_z = 0;  // walking handed to the player so far (VrGameState)
 
@@ -1296,8 +1305,9 @@ void hle_vr_shot_pos(PPCContext& ctx) {
     vr_call_original<0>(ctx);
     if (ctx.lr != 0x800C4F3Cu && guest_ptr(player) && player == mem_read32(kPlayerPtr)) {  // (asked every frame there, for the crosshair)
         int64_t t = now_ms();
-        if (t - g_vr_fire_ms > 30) g_vr_shots++;
-        g_vr_fire_ms = t;
+        const int hand = vr_shot_hand(ctx, player, vr_in()) & 1;
+        if (t - g_vr_fire_ms[hand] > 30) g_vr_shots[hand]++;
+        g_vr_fire_ms[hand] = t;
     }
     if (!vr) return;
     float cam[12];
@@ -1439,7 +1449,8 @@ void vr_end_frame() {
     VrGameState s;
     uint32_t player = mem_read32(kPlayerPtr);
     s.playing = g_vr_frame.valid && vr_single_player();
-    s.shots = g_vr_shots;
+    s.shots[0] = g_vr_shots[0]; s.shots[1] = g_vr_shots[1];
+    s.in_level = guest_ptr(player);
     s.walked_x = g_vr_walk_x; s.walked_z = g_vr_walk_z; s.turned = g_vr_turned;
     if (vr_single_player() && guest_ptr(player)) {
         s.vehicle = g_vr_frame.vehicle; s.zoomed = g_vr_frame.zoomed;
@@ -1478,7 +1489,7 @@ void hle_flip(PPCContext& ctx) {
     vr_end_frame();
     end_player_frame();
     cheats_frame(true);
-    savestate_safe_point(ctx);
+    if (savestate_safe_point(ctx)) memset(g_port_player, 0, sizeof(g_port_player));  // other memory: other players
     cheats_frame(false);
     PPCFunc* slot = ssne_hook_slot(g_ver->flip);
     *slot = nullptr;
@@ -1531,6 +1542,7 @@ uint32_t vr_store_frame_tag(const VrFrameTag& tag) {
     if (!s) s = ++g_vr_seq & 0xFFFFFF;
     g_vr_tags[s % 64] = tag;
     g_vr_tags[s % 64].seq = s;
+    g_vr_tags[s % 64].time = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     return s;
 }
 VrFrameTag vr_take_frame_tag(uint32_t marker) {

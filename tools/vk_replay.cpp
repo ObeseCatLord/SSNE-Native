@@ -219,7 +219,7 @@ int main(int argc, char** argv) {
             float hm[12];
             pose(head, hm);
             const float ident[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-            memcpy(e.scene, ident, 48);
+            memcpy(e.scene, ident, 48); memcpy(e.cockpit, ident, 48);
             for (int k = 0; k < 2; k++) {
                 float em[12];
                 memcpy(em, hm, 48);

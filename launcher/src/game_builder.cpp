@@ -36,7 +36,7 @@ std::vector<std::string> split(const std::string& s) {
     return out;
 }
 std::string expand(std::string v, const std::string& kit) {
-    for (size_t p; (p = v.find("kit:")) != std::string::npos;) v.replace(p, 4, kit + "/");
+    for (size_t p = 0; (p = v.find("kit:", p)) != std::string::npos; p += kit.size() + 1) v.replace(p, 4, kit + "/");
     return v;
 }
 bool exists(const std::string& p) {
@@ -296,7 +296,7 @@ bool GameBuilder::build(const BuildKit& kit, const std::string& data_dir, const 
                double(done) / double(sources.size()));
     };
     status();
-    while ((next < sources.size() && !failed) || !running.empty()) {
+    while ((next < sources.size() && !failed && !cancel) || !running.empty()) {
         while (!failed && !cancel && next < sources.size() && running.size() < jobs) {
             std::string stem = S(sources[next].stem());
             objects[next] = S(obj / P(stem + ".o"));

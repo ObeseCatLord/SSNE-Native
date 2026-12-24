@@ -17,7 +17,9 @@ H = 48         # icon height
 NAMES = ["XB_A", "XB_B", "XB_X", "XB_Y", "XB_LB", "XB_RB", "XB_LT", "XB_RT", "XB_LS", "XB_RS", "XB_VIEW",
          "XB_MENU", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "PS_CROSS", "PS_CIRCLE", "PS_SQUARE",
          "PS_TRIANGLE", "PS_L1", "PS_R1", "PS_L2", "PS_R2", "PS_L3", "PS_R3", "PS_SHARE", "PS_OPTIONS",
-         "MS_LEFT", "MS_RIGHT", "MS_MIDDLE", "MS_WHEEL_UP", "MS_WHEEL_DOWN", "MS_BACK", "MS_FORWARD"]
+         "MS_LEFT", "MS_RIGHT", "MS_MIDDLE", "MS_WHEEL_UP", "MS_WHEEL_DOWN", "MS_BACK", "MS_FORWARD",
+         "VR_TRIGGER", "VR_TRIGGER_L", "VR_TRIGGER_R", "VR_GRIP", "VR_PAD_L", "VR_PAD_R", "VR_STICK_L", "VR_STICK_R",
+         "VR_UP_L", "VR_UP_R", "VR_DOWN_L", "VR_DOWN_R", "VR_A_L", "VR_A_R", "VR_B_L", "VR_B_R", "VR_MENU_L", "VR_MENU_R"]
 
 # Keyboard keys with a keycap: (SDL scancode name, label). Labels starting with "@" are drawn symbols.
 KEYS = [(c, c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"] + [
@@ -197,6 +199,64 @@ def mouse(part):
         d.polygon(pts, fill=DARK)
     return finish(im)
 
+# VR controllers: a button that both hands have carries a small mark, L or R, for the hand it is on.
+def hand_mark(im, hand):
+    """The icon with the hand's letter on a dark plate over its lower right corner."""
+    w = im.width + 6
+    out = Image.new("RGBA", (w * S, H * S), (0, 0, 0, 0))
+    out.alpha_composite(im.resize((im.width * S, im.height * S), Image.LANCZOS), (0, 0))
+    d = ImageDraw.Draw(out)
+    m = 25 * S
+    x, y = w * S - m, H * S - m
+    d.rounded_rectangle((x, y, x + m - 1, y + m - 1), radius=8 * S, fill=DARK)
+    text_center(d, x + m / 2, y + m / 2, hand, int(m * 0.86), (255, 255, 255, 255))
+    return finish(out)
+
+def vr_controller(part):
+    """A hand controller seen from the side with the trigger or the grip button in the accent color."""
+    im, d = canvas(38)
+    ox = 1 * S
+    head = (ox + 3 * S, 3 * S, ox + 33 * S, 19 * S)
+    handle = [(ox + 17 * S, 12 * S), (ox + 33 * S, 9 * S), (ox + 31 * S, 45 * S), (ox + 15 * S, 45 * S)]
+    trig = [(ox + 5 * S, 17 * S), (ox + 17 * S, 17 * S), (ox + 14 * S, 31 * S), (ox + 7 * S, 28 * S)]
+    grip = (ox + 12 * S, 28 * S, ox + 21 * S, 43 * S)
+    def grow(pts, by):
+        for x, y in pts:
+            d.ellipse((x - by, y - by, x + by, y + by), fill=DARK)
+        d.line(pts + [pts[0]], fill=DARK, width=by * 2)
+    grow(handle, 3 * S)
+    grow(trig, 3 * S)
+    d.rounded_rectangle((head[0] - 3 * S, head[1] - 2 * S, head[2] + 3 * S, head[3] + 3 * S), radius=9 * S, fill=DARK)
+    d.polygon(handle, fill=FACE)
+    d.rounded_rectangle(head, radius=7 * S, fill=FACE)
+    d.polygon(trig, fill=ACCENT if part == "trigger" else LIP)
+    if part == "grip":
+        d.rounded_rectangle((grip[0] - 3 * S, grip[1] - 3 * S, grip[2] + 3 * S, grip[3] + 3 * S), radius=5 * S, fill=DARK)
+        d.rounded_rectangle(grip, radius=4 * S, fill=ACCENT)
+    return finish(im)
+
+def vr_stick(way):
+    """A thumbstick: pressed (way None), or an arrow for the direction it is pushed."""
+    def draw(d):
+        c, a = H * S / 2, 9 * S
+        if way:
+            up = way == "up"
+            y = c + (-3 * S if up else 3 * S)
+            k = -1 if up else 1
+            d.polygon([(c, y + k * a), (c + a * 1.1, y - k * a * 0.5), (c - a * 1.1, y - k * a * 0.5)], fill=INK)
+        else:
+            d.ellipse((c - 13 * S, c - 13 * S, c + 13 * S, c + 13 * S), outline=INK, width=3 * S)
+            d.ellipse((c - 6 * S, c - 6 * S, c + 6 * S, c + 6 * S), fill=ACCENT, outline=INK, width=2 * S)
+    return round_icon(draw)
+
+def vr_pad():
+    """A trackpad, pressed."""
+    im, d = canvas(38)
+    d.rounded_rectangle((1 * S, 1 * S, 37 * S, H * S - 1 * S), radius=15 * S, fill=DARK)
+    d.rounded_rectangle((4 * S, 4 * S, 34 * S, H * S - 4 * S), radius=12 * S, fill=FACE)
+    d.ellipse((11 * S, 12 * S, 27 * S, 28 * S), fill=ACCENT, outline=INK, width=2 * S)
+    return finish(im)
+
 def build():
     icons = {
         "XB_A": xbox_face("A", (78, 176, 46, 255)), "XB_B": xbox_face("B", (214, 40, 40, 255)),
@@ -212,7 +272,13 @@ def build():
         "MS_LEFT": mouse("left"), "MS_RIGHT": mouse("right"), "MS_MIDDLE": mouse("middle"),
         "MS_WHEEL_UP": mouse("wheel_up"), "MS_WHEEL_DOWN": mouse("wheel_down"), "MS_BACK": mouse("back"),
         "MS_FORWARD": mouse("forward"),
+        "VR_TRIGGER": vr_controller("trigger"), "VR_GRIP": vr_controller("grip"),
     }
+    vr = {"TRIGGER": vr_controller("trigger"), "PAD": vr_pad(), "STICK": vr_stick(None), "UP": vr_stick("up"),
+          "DOWN": vr_stick("down"), "A": icons["XB_A"], "B": icons["XB_B"], "MENU": icons["XB_MENU"]}
+    for name, im in vr.items():
+        for hand in "LR":
+            icons["VR_%s_%s" % (name, hand)] = hand_mark(im, hand)
     named = [icons[n] for n in NAMES]
     caps = {}
     for _, label in KEYS:

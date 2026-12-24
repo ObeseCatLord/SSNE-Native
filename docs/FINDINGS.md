@@ -608,6 +608,9 @@ glyphs that followed the group so far). A group moves to a side only in
   atlas (gx_prompts.cpp); an atlas is recognized when decoded by its green A and red B glyphs (a third of each
   rectangle). The port repaints them with Xbox / PlayStation icons (tools/make_prompt_icons.py, Outfit Bold for
   the letters, box-filtered into each rectangle keeping the aspect). Same layouts on PAL.
+* Start is only drawn in the menu button bar: a grey disc at (38, 51), 21 x 21, in the front-end sheet.
+* In VR the icons are those of the headset's controllers, with a small L or R where both hands have the button
+  (port/src/vr_prompts.h; tests/vr_prompts_test.cpp checks that every icon's button does what its prompt says).
 * Two maps (menus/cutscenes vs player control) because with the Xbox layout GameCube A is "select" on the jump
   button in menus but "use" on X in gameplay; the texture cache key carries a variant so the atlas is decoded
   again when the map in effect changes.

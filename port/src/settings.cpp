@@ -162,6 +162,7 @@ void Settings::reset_vr() {
     vr_world_scale = d.vr_world_scale; vr_gun_pitch = d.vr_gun_pitch; vr_laser = d.vr_laser; vr_scope_zoom = d.vr_scope_zoom;
     vr_laser_length = d.vr_laser_length; vr_ammo_screens = d.vr_ammo_screens; vr_cockpit = d.vr_cockpit; vr_scope_live = d.vr_scope_live;
     memcpy(vr_gun_offset, d.vr_gun_offset, sizeof(vr_gun_offset));
+    vr_two_hands = d.vr_two_hands; vr_weapon_hand = d.vr_weapon_hand; vr_level_horizon = d.vr_level_horizon; vr_smooth_vehicle = d.vr_smooth_vehicle; vr_haptics_engine = d.vr_haptics_engine;
     vr_hud_wrist = d.vr_hud_wrist; vr_wrist_size = d.vr_wrist_size; vr_menu_size = d.vr_menu_size; vr_haptics_hit = d.vr_haptics_hit; vr_foveation_size = d.vr_foveation_size;
     vr_hud = d.vr_hud; vr_hud_distance = d.vr_hud_distance; vr_menu_distance = d.vr_menu_distance; vr_haptics = d.vr_haptics; vr_mirror = d.vr_mirror;
     vr = on;
@@ -223,7 +224,7 @@ std::string bind_to_string(const Bind& b) {
     switch (b.type) {
     case Bind::KEY: {
         const char* n = SDL_GetScancodeName(SDL_Scancode(b.code));
-        return n && *n ? std::string("key:") + n : "scancode:" + std::to_string(b.code);
+        return n && *n && !strchr(n, ',') ? std::string("key:") + n : "scancode:" + std::to_string(b.code);
     }
     case Bind::MOUSE: return "mouse:" + std::to_string(b.code);
     case Bind::WHEEL: return b.code > 0 ? "wheel:up" : "wheel:down";
@@ -366,6 +367,11 @@ bool load_settings(Settings& s, const std::string& path) {
     get("vr_ammo_screens", s.vr_ammo_screens);
     get("vr_cockpit", s.vr_cockpit);
     get("vr_scope_live", s.vr_scope_live);
+    get("vr_two_hands", s.vr_two_hands);
+    get("vr_weapon_hand", s.vr_weapon_hand);
+    get("vr_level_horizon", s.vr_level_horizon);
+    get("vr_smooth_vehicle", s.vr_smooth_vehicle);
+    get("vr_haptics_engine", s.vr_haptics_engine);
     get("vr_hud_wrist", s.vr_hud_wrist);
     get("vr_wrist_size", s.vr_wrist_size);
     get("vr_menu_size", s.vr_menu_size);
@@ -375,7 +381,7 @@ bool load_settings(Settings& s, const std::string& path) {
         auto it = kv.find("vr_gun_offset_" + std::to_string(i));
         if (it == kv.end()) continue;
         std::istringstream in(it->second);
-        for (int k = 0; k < 5 && in >> s.vr_gun_offset[i][k]; k++) s.vr_gun_offset[i][k] = std::clamp(s.vr_gun_offset[i][k], -30.f, 30.f);
+        for (int k = 0; k < 7 && in >> s.vr_gun_offset[i][k]; k++) s.vr_gun_offset[i][k] = std::clamp(s.vr_gun_offset[i][k], -30.f, 30.f);
     }
     get("vr_scope_zoom", s.vr_scope_zoom);
     get("vr_hud", s.vr_hud);
@@ -605,11 +611,16 @@ bool save_settings(const Settings& s, const std::string& path) {
     o << "vr_laser_length = " << s.vr_laser_length << "    # metres\n";
     o << "vr_ammo_screens = " << (s.vr_ammo_screens ? 1 : 0) << "    # ammunition readouts on the guns\n";
     o << "vr_cockpit = " << (s.vr_cockpit ? 1 : 0) << "    # vehicles: sit in the driver's seat, with controls to grab (0: the game's own camera)\n";
+    o << "vr_two_hands = " << (s.vr_two_hands ? 1 : 0) << "    # hold the weapon with the free hand's grip too\n";
+    o << "vr_weapon_hand = " << (s.vr_weapon_hand ? 1 : 0) << "    # the weapon goes to the hand whose wheel it was picked with\n";
+    o << "vr_level_horizon = " << (s.vr_level_horizon ? 1 : 0) << "    # vehicles: the seat doesn't lean\n";
+    o << "vr_smooth_vehicle = " << (s.vr_smooth_vehicle ? 1 : 0) << "    # vehicles: motion between the game's 60 frames a second\n";
+    o << "vr_haptics_engine = " << s.vr_haptics_engine << "    # vibration of vehicles, 0-1\n";
     o << "vr_scope_live = " << (s.vr_scope_live ? 1 : 0) << "    # the sniper scope's picture is always on\n";
     for (int i = 0; i < 12; i++) {  // (only those that were changed)
         const float* g = s.vr_gun_offset[i];
-        if (g[0] || g[1] || g[2] || g[3] || g[4])
-            o << "vr_gun_offset_" << i << " = " << g[0] << " " << g[1] << " " << g[2] << " " << g[3] << " " << g[4] << "    # cm right, up, back; degrees up, right\n";
+        if (std::any_of(g, g + 7, [](float v) { return v != 0; }))
+            o << "vr_gun_offset_" << i << " = " << g[0] << " " << g[1] << " " << g[2] << " " << g[3] << " " << g[4] << " " << g[5] << " " << g[6] << "    # cm right, up, back; degrees up, right, roll; percent larger\n";
     }
     o << "vr_scope_zoom = " << s.vr_scope_zoom << "\n";
     o << "vr_hud = " << (s.vr_hud ? 1 : 0) << "\n";

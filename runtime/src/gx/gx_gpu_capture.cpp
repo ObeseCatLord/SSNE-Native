@@ -12,13 +12,14 @@
 #include <string>
 #include <unordered_map>
 
+#include "ssne/file.h"
 #include "gx_gpu_frame.h"
 
 namespace ssne::gx {
 
 namespace {
-constexpr uint32_t kVersion = 5;  // 2: copies into part of an earlier copy (base_copy_id ...); 3: GPU vertex processing;
-                                  // 4: dst_col
+constexpr uint32_t kVersion = 6;  // 2: copies into part of an earlier copy (base_copy_id ...); 3: GPU vertex processing;
+                                  // 4: dst_col; 5: the VR frame tag; 6: the copies' formats
 
 template <class T> void put(FILE* f, const T& v) { fwrite(&v, sizeof(T), 1, f); }
 template <class T> bool get(FILE* f, T& v) { return fread(&v, sizeof(T), 1, f) == 1; }
@@ -62,7 +63,7 @@ void gpu_capture_frame(const GpuFrame& fr) {
 void gpu_capture_frame_to(const GpuFrame& fr, const std::string& path) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = open_file(path, "wb");
     if (!f) return;
     fwrite("SSNEGPUF", 1, 8, f);
     put(f, kVersion);
@@ -103,6 +104,7 @@ void gpu_capture_frame_to(const GpuFrame& fr, const std::string& path) {
         put(f, uint8_t(1));
 #endif
         put(f, c.base_copy_id); put(f, c.base_w); put(f, c.base_h); put(f, c.dst_row); put(f, c.dst_col);
+        put(f, c.copy_fmt); put(f, uint8_t(c.intensity)); put(f, uint8_t(c.copy_fmt_known));
     }
     put(f, uint32_t(fr.vtx.size()));
     fwrite(fr.vtx.data(), 1, fr.vtx.size(), f);
@@ -111,7 +113,7 @@ void gpu_capture_frame_to(const GpuFrame& fr, const std::string& path) {
 }
 
 std::unique_ptr<GpuFrame> gpu_load_captured_frame(const std::string& path, std::string& err) {
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = open_file(path, "rb");
     if (!f) { err = "cannot open " + path; return nullptr; }
     auto fail = [&](const char* why) { err = path + ": " + why; fclose(f); return std::unique_ptr<GpuFrame>(); };
     char magic[8];
@@ -167,6 +169,11 @@ std::unique_ptr<GpuFrame> gpu_load_captured_frame(const std::string& path, std::
 #endif
         if (ver >= 2) { get(f, c.base_copy_id); get(f, c.base_w); get(f, c.base_h); get(f, c.dst_row); }
         if (ver >= 4) get(f, c.dst_col);
+        if (ver >= 6) {
+            uint8_t inten = 0, known = 0;
+            get(f, c.copy_fmt); get(f, inten); get(f, known);
+            c.intensity = inten != 0; c.copy_fmt_known = known != 0;
+        }
     }
     uint32_t nv;
     get(f, nv);

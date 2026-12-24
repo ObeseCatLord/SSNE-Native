@@ -579,9 +579,14 @@ void destroy() {
     g_gaze_ok = false;
 }
 
-const std::string& controller() { return g_profile; }
+const std::string& controller() {
+    static const char* const test = getenv("SSNE_VR_CONTROLLER");  // development: the prompts of another controller
+    static const std::string other = test ? test : "";
+    return test ? other : g_profile;
+}
 bool created() { return g_instance != XR_NULL_HANDLE && !g_dead; }
 bool running() { return g_session != XR_NULL_HANDLE && g_begun; }
+void request_exit() { if (g_session && g_begun) xrRequestExitSession(g_session); }
 bool quit_requested() { bool q = g_quit; g_quit = false; return q; }
 bool has_gaze() { return g_gaze_ok; }
 

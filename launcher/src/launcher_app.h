@@ -34,7 +34,7 @@ private:
     void start_update();           // download and install update_, then restart
     void draw_update(ImVec2 p0, ImVec2 p1);  // the update prompt / progress over the window
 
-    enum Item { ITEM_PLAY, ITEM_DISC, ITEM_INSTALL, ITEM_FULLSCREEN, ITEM_CLOSE, ITEM_QUIT, ITEM_COUNT };
+    enum Item { ITEM_PLAY, ITEM_DISC, ITEM_INSTALL, ITEM_FULLSCREEN, ITEM_VR, ITEM_CLOSE, ITEM_QUIT, ITEM_COUNT };
     bool item_enabled(int item) const;
     void activate(int item);
     void browse();
@@ -56,6 +56,7 @@ private:
     std::atomic<Phase> phase_{Phase::Idle};
     std::atomic<uint64_t> prog_done_{0}, prog_total_{1};
     std::atomic<bool> cancel_{false};
+    std::atomic<bool> closing_{false};
 
     std::thread update_check_;
     std::atomic<bool> update_found_{false};  // update_ is set

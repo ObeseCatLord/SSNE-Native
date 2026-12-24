@@ -6,18 +6,37 @@
 #include <cstdlib>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "ssne/ppc_context.h"
 #include "ssne/recomp_hooks.h"
 #include "ssne/runtime.h"
 
 namespace {
-std::unordered_map<uint32_t, PPCFunc> g_hooks; // node-based: slot pointers stay valid
+std::unordered_map<uint32_t, PPCFunc> g_hooks; // outside the game's functions; node-based: slot pointers stay valid
 std::mutex g_hook_mutex;
+// The game's functions by address: every indirect call goes through here.
+struct Entry { PPCFunc func = nullptr, hook = nullptr; };
+struct Table {
+    uint32_t base = 0;
+    std::vector<Entry> entries;  // one per instruction
+    Table() {
+        if (!g_ssne_func_count) return;
+        base = g_ssne_funcs[0].address;
+        entries.resize((g_ssne_funcs[g_ssne_func_count - 1].address - base) / 4 + 1);
+        for (size_t i = 0; i < g_ssne_func_count; i++) entries[(g_ssne_funcs[i].address - base) / 4].func = g_ssne_funcs[i].func;
+    }
+    Entry* at(uint32_t addr) {
+        const uint32_t i = (addr - base) / 4;
+        return addr >= base && i < entries.size() && !(addr & 3) && entries[i].func ? &entries[i] : nullptr;
+    }
+};
+Table& table() { static Table t; return t; }
 ssne::FatalHandler g_fatal = nullptr;
 } // namespace
 
 PPCFunc* ssne_hook_slot(uint32_t addr) {
+    if (Entry* e = table().at(addr)) return &e->hook;
     std::lock_guard<std::mutex> lk(g_hook_mutex);
     return &g_hooks[addr];
 }
@@ -33,6 +52,7 @@ const SSNEFuncEntry* ssne_find_func(uint32_t addr) {
 
 void ssne_call(PPCContext& ctx, uint32_t addr) {
     if (addr < 0x01800000u) addr |= 0x80000000u; // physical -> cached virtual
+    if (const Entry* e = table().at(addr)) { (e->hook ? e->hook : e->func)(ctx); return; }
     PPCFunc hook = nullptr;
     {
         std::lock_guard<std::mutex> lk(g_hook_mutex);
@@ -40,7 +60,6 @@ void ssne_call(PPCContext& ctx, uint32_t addr) {
         if (h != g_hooks.end()) hook = h->second;
     }
     if (hook) { hook(ctx); return; }
-    if (auto* f = ssne_find_func(addr)) { f->func(ctx); return; }
     char msg[160];
     snprintf(msg, sizeof(msg), "Jump to %08X, which is not a known function start (LR=%08X).\n"
              "Add it with --map or improve function discovery.", addr, ctx.lr);

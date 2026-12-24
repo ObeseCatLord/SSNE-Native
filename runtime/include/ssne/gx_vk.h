@@ -94,6 +94,8 @@ struct VkrEyes {
     float tan[2][4] = {};        // edges of each view: left (< 0), right, up, down (< 0)
     float eye[2][12] = {};       // tracking -> eye
     float scene[12] = {};        // game view -> tracking
+    float cockpit[12] = {};      // the same for what belongs to the vehicle the player drives
+    bool kept = false;           // draws the frame of vkr_keep_frame instead of the current one
     bool weapon = false;
     float gun[2][12] = {};       // game view -> tracking, for the gun in the left / right hand
     int main_hand = 1;
@@ -120,6 +122,9 @@ struct VkrEyes {
     VkFormat dst_format = VK_FORMAT_R8G8B8A8_SRGB;
 };
 void vkr_draw_eyes(const VkrEyes& e);
+// The last frame that could be shown in 3D stays available behind the pause menu. on: it is wanted (else let go).
+void vkr_keep_frame(bool on);
+bool vkr_has_kept_frame();
 struct VkrPanel {                // the HUD into a layer of its own, or the sniper scope's picture (for VkrEyes::lens; dst: optional)
     bool scope = false;
     int w = 0, h = 0;
@@ -143,6 +148,7 @@ struct VkrBlit { VkImageView src, dst; VkFormat format; int w, h; float x0, y0, 
 void vkr_blit(const VkrBlit& b);
 
 VkImageView vkr_texture(int w, int h, const void* rgba);  // RGBA8, row 0 = top; between begin and end
+void vkr_free_texture(VkImageView v);  // one made by vkr_texture, when nothing submitted from now on uses it
 
 // Images for tests and mirrors: created here, read back outside begin / end (RGBA8, row 0 = top).
 struct VkrImage { VkImage image = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; int w = 0, h = 0, layers = 1; VkFormat format = VK_FORMAT_UNDEFINED; int slot = -1; };

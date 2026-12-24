@@ -1,5 +1,6 @@
 // Shaders and pipelines of the Vulkan renderer: the game's setups (GLSL from gx_shaders.cpp, adapted for Vulkan) are
 // compiled by worker threads; SPIR-V, the driver's pipeline cache and the list of pipelines met are kept on disk.
+#include "ssne/file.h"
 #include "gx_vk_shaders.h"
 
 #include <glslang/Include/glslang_c_interface.h>
@@ -234,9 +235,15 @@ VkPipeline create(const Build& b) {
 }
 
 // Key: the shader setup, then the PipeState.
+void save_cache();
+
 void run_job(const Job& j) {
+    if (j.key.empty()) { save_cache(); return; }
     PipeState ps{};
     if (j.pipe) memcpy(&ps, j.key.data() + j.key.size() - sizeof(ps), sizeof(ps));
+    // (The list may come from another graphics card or driver.)
+    if (j.pipe && ((ps.rate && !g_ctx.shading_rate) || ps.samples > 8 || (ps.samples & (ps.samples - 1)) ||
+                   (ps.samples > 1 && !(g_limits.framebufferColorSampleCounts & g_limits.framebufferDepthSampleCounts & ps.samples)))) { j.pipe->failed = true; return; }
     std::string setup = j.pipe ? j.key.substr(0, j.key.size() - sizeof(ps)) : j.key;
     gx::DrawCfg c;
     gx::GpuVcfg vc;
@@ -326,7 +333,7 @@ void enqueue(Job j, bool urgent) {
 
 std::string read_file(const std::string& path) {
     std::string t;
-    if (FILE* f = fopen(path.c_str(), "rb")) {
+    if (FILE* f = open_file(path, "rb")) {
         char buf[65536];
         for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) t.append(buf, n);
         fclose(f);
@@ -369,8 +376,8 @@ void shaders_init(const std::string& dir, bool sync) {
             g_spirv.emplace(h, std::move(code));
             o += 12 + size_t(n) * 4;
         }
-        if (o != sp.size()) { if (FILE* f = fopen((dir + "/vk_spirv.bin").c_str(), "wb")) { fwrite(sp.data(), 1, o, f); fclose(f); } }
-        g_spirv_file = fopen((dir + "/vk_spirv.bin").c_str(), "ab");
+        if (o != sp.size()) { if (FILE* f = open_file((dir + "/vk_spirv.bin"), "wb")) { fwrite(sp.data(), 1, o, f); fclose(f); } }
+        g_spirv_file = open_file((dir + "/vk_spirv.bin"), "ab");
         std::string text = read_file(dir + "/vk_setups.txt");
         size_t p = text.find('\n');
         const bool good = p != std::string::npos && text.substr(0, p) == kPipesHeader;
@@ -381,7 +388,7 @@ void shaders_init(const std::string& dir, bool sync) {
             if (gx::from_hex(text.substr(p + 1, e - p - 1), key) && key.size() > sizeof(PipeState)) pipes.push_back(std::move(key));
             p = e;
         }
-        g_pipes_file = fopen((dir + "/vk_setups.txt").c_str(), good ? "ab" : "wb");
+        g_pipes_file = open_file((dir + "/vk_setups.txt"), good ? "ab" : "wb");
         if (g_pipes_file && !good) fprintf(g_pipes_file, "%s\n", kPipesHeader);
     }
     const int cores = std::max(2, int(std::thread::hardware_concurrency()));
@@ -444,7 +451,9 @@ VkPipeline fixed_pipeline(const FixedKey& k, const char* vs, const char* fs) {
 void shaders_progress(int& done, int& total, int& compiled) { done = g_done; total = g_todo; compiled = g_compiled; }
 
 // The driver's cache is written when compiling has calmed down (and at the end): a crash then costs little.
-void shaders_save() {
+void shaders_save() { if (g_workers.empty()) save_cache(); else enqueue({}, false); }  // (tens of MB: not between two frames)
+namespace {
+void save_cache() {
     if (g_dir.empty() || !g_pcache) return;
     size_t n = 0;
     vkGetPipelineCacheData(g_ctx.device, g_pcache, &n, nullptr);
@@ -452,14 +461,15 @@ void shaders_save() {
     std::vector<uint8_t> d(n);
     if (vkGetPipelineCacheData(g_ctx.device, g_pcache, &n, d.data()) != VK_SUCCESS) return;
     const std::string path = g_dir + "/vk_pipelines.bin", tmp = path + ".tmp";
-    FILE* f = fopen(tmp.c_str(), "wb");
+    FILE* f = open_file(tmp, "wb");
     if (!f) return;
     bool ok = fwrite(d.data(), 1, n, f) == n;
     ok = fclose(f) == 0 && ok;
-    if (ok) { std::remove(path.c_str()); ok = std::rename(tmp.c_str(), path.c_str()) == 0; }
-    if (!ok) std::remove(tmp.c_str());
+    if (ok) ok = replace_file(tmp, path);
+    if (!ok) remove_file(tmp);
     g_pcache_saved = n;
 }
+} // namespace
 
 void shaders_shutdown() {
     {

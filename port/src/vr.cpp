@@ -1,4 +1,5 @@
 #include "vr.h"
+#include "vr_prompts.h"
 
 #ifdef SSNE_VULKAN
 #include <imgui.h>
@@ -9,6 +10,7 @@
 #include <cstring>
 
 #include "cabin.h"
+#include "ssne/input.h"
 #include "ssne/runtime.h"
 
 // Spaces: "tracking" is OpenXR's LOCAL space scaled to game units; "world" the game's (see ssne/vr.h). They differ by a
@@ -131,12 +133,24 @@ float g_menu_t = -1;                 // how long the menu button is held
 float g_start_pulse = 0, g_z_pulse = 0;
 bool g_menu_long = false;
 float g_chord_t = 0;
-uint32_t g_shots = 0; float g_health = 0; bool g_stats_known = false;
+uint32_t g_shots[2] = {}; float g_health = 0; bool g_stats_known = false;
 bool g_hold_fire = false, g_hold_all = false;   // held from before (a menu, the wheel): counts once released
 bool g_menu_open = false;
+bool g_click = false;                // the settings: the button that selects is held
 float g_scroll = 0; bool g_right_click = false;
 bool g_flicked = false; float g_x_pulse = 0, g_y_pulse = 0;  // right stick up / down: previous / next weapon
-float g_gaze_age = 10; V3 g_gaze{0, 0, -1};
+float g_gaze_age = 10; V3 g_gaze{0, 0, -1}; bool g_gaze_seen = false;
+int g_weapon_hand = -1;              // the hand whose wheel the weapon was picked with, -1: the usual one
+bool g_was_left_handed = false;
+int g_two = -1;                      // the free hand, while it holds the weapon too
+bool g_two_grip[2] = {};             // that grip took the weapon: it doesn't jump until it is let go
+bool g_two_was[2] = {};
+M3 g_two_rel, g_two_aim;             // the barrel from the line between the hands, when taken; the result
+bool g_behind = false, g_behind_vehicle = false;  // the pause menu is open: the level stays around it (in a vehicle)
+double g_paused_at = -10;            // the pause or NETRICSA button was pressed
+bool g_level_seen = false;           // since the session began
+struct { V3 at, dir, settle; double since = 0, settled = 0; bool lay = false; } g_worn;  // see watch_headset
+struct { float amp = 0; double until = 0; } g_buzz[2];
 
 struct Follow { bool set = false, moving = false; float yaw = 0, pitch = 0; V3 at; };
 Follow g_panel, g_hud;
@@ -175,13 +189,73 @@ bool g_cockpit = true;
 Rigid g_glove[2];                    // where the gloves are drawn (tracking; both with the right hand's axes)
 double g_time = 0;
 
-bool seated() { return g_cockpit && g_playing && g_vehicle && (g_tag.vehicle_kind == 1 || g_tag.vehicle_kind == 2); }
+// Vibration: the strongest wins while several want it.
+void buzz(int hand, float amplitude, float seconds) {
+    auto& b = g_buzz[hand & 1];
+    if (amplitude <= 0 || (g_time < b.until && amplitude < b.amp)) return;
+    b.amp = amplitude; b.until = g_time + seconds;
+    xr::haptic(hand, amplitude, seconds);
+}
+
+// The vehicle between the game's frames (60 a second): where it is when the headset shows the picture.
+struct Motion {
+    Rigid last, now;
+    float period = 1 / 60.f, span = 1 / 60.f;  // of the game's frames; from last to now
+    double time = 0, due = 0;                  // when the newest one was to be shown
+    float speed = 0;                 // units per second
+    int known = 0, slow = 0;
+    uint32_t seq = 0;
+} g_motion;
+bool g_level_horizon = false, g_smooth_vehicle = true;
+Rigid vehicle_now() {
+    Rigid b = get(g_tag.body);
+    const Motion& m = g_motion;
+    if (g_smooth_vehicle && m.known >= 2 && g_playing) {
+        const float f = float(std::clamp((g_time - m.due) / m.span, 0., 1.5));
+        b.t = m.now.t + (m.now.t - m.last.t) * f;
+        const V3 z = norm(m.now.r.z + (m.now.r.z - m.last.r.z) * f), x = norm(cross(m.now.r.y + (m.now.r.y - m.last.r.y) * f, z));
+        b.r = {x, cross(z, x), z};
+    }
+    if (g_level_horizon && std::hypot(b.r.z.x, b.r.z.z) > .1f) {
+        const V3 z = norm({b.r.z.x, 0, b.r.z.z});
+        b.r = {cross({0, 1, 0}, z), {0, 1, 0}, z};
+    }
+    return b;
+}
+void follow_vehicle(bool fresh, const Settings& s) {
+    Motion& m = g_motion;
+    if (fresh || !g_vehicle) { m = Motion{}; if (!g_vehicle) return; }
+    if (m.known && g_tag.seq == m.seq) return;
+    m.seq = g_tag.seq;
+    m.last = m.now; m.now = get(g_tag.body);
+    const V3 step = m.now.t - m.last.t;
+    const double took = g_tag.time - m.time;
+    m.time = g_tag.time;
+    if (m.known && (took > .2 || took <= 0 || len(step) > 100 * g_units * float(took))) m.known = 0;  // paused, or moved there at once
+    if (!m.known) { m.known = 1; m.due = g_time; m.speed = 0; return; }
+    // The game's pace: usually 60 a second, its frames counted (some are never seen) as their times are uneven.
+    const double n = std::max(1., std::round(took / m.period));
+    m.period += float((took / n - m.period) * .05);
+    const float period = std::fabs(m.period * 60 - 1) < .1f ? 1 / 60.f : m.period;
+    m.span = float(n) * period;
+    m.due += m.span;
+    const double late = g_time - m.due;
+    if (std::fabs(late) > std::max(.05f, 1.5f * period)) m.due = g_time; else m.due += late * .1;
+    const float v = len(step) / m.span;
+    // It hit something: at once much slower, and still so in the next frame (one alone may just have come late).
+    if (m.known >= 2 && m.speed > 7 * g_units && v < m.speed * .4f) {
+        if (++m.slow == 2) { for (int h = 0; h < 2; h++) buzz(h, .7f * s.vr_haptics_engine, .14f); m.speed = v; }
+    } else { m.slow = 0; m.speed += (v - m.speed) * .3f; }
+    m.known = 2;
+}
+
+bool seated() { return g_cockpit && (g_playing ? g_vehicle : g_behind && g_behind_vehicle) && (g_tag.vehicle_kind == 1 || g_tag.vehicle_kind == 2); }
 Rigid seat_from_tracking() {  // tracking -> vehicle
     const M3 r = turn_y(-g_vehicle_head);
     return {r, kSeat[g_tag.vehicle_kind] - r * g_seat_anchor};
 }
 Rigid world_from_tracking() {
-    if (seated()) return get(g_tag.body) * seat_from_tracking();
+    if (seated()) return vehicle_now() * seat_from_tracking();
     const M3 r = turn_y(g_yaw);
     V3 eye{g_tag.cam[3], g_tag.cam[7] - g_tag.bob, g_tag.cam[11]};
     return {r, eye - r * g_anchor};
@@ -196,7 +270,7 @@ xr::Pose pose_of(const M3& r, V3 t) {  // tracking (units) -> OpenXR
     return p;
 }
 
-int main_hand(const Settings& s) { return s.vr_left_handed ? 0 : 1; }
+int main_hand(const Settings& s) { return s.vr_weapon_hand && g_weapon_hand >= 0 ? g_weapon_hand : s.vr_left_handed ? 0 : 1; }
 
 // Turns the world about the player's head by `a` (to the right).
 void turn(float a) {
@@ -210,7 +284,37 @@ void turn(float a) {
 // The direction the gun in a hand points: right, up, back (tracking).
 M3 gun_aim(int hand, int weapon, bool off, const Settings& s) {
     const float k = kPi / 180, *o = s.vr_gun_offset[std::clamp(weapon, 0, 11)];
-    return g_hand[hand].aim * turn_y((off ? -o[4] : o[4]) * k) * tilt_x((float(s.vr_gun_pitch) + o[3]) * k);
+    const float roll = (off ? -o[5] : o[5]) * k, c = std::cos(roll), sn = std::sin(roll);
+    return (g_two >= 0 && hand != g_two && !off ? g_two_aim : g_hand[hand].aim) * turn_y((off ? -o[4] : o[4]) * k) * tilt_x((float(s.vr_gun_pitch) + o[3]) * k) *
+           M3{{c, -sn, 0}, {sn, c, 0}, {0, 0, 1}};
+}
+float gun_size(int weapon, const Settings& s) { return 1 + s.vr_gun_offset[std::clamp(weapon, 0, 11)][6] / 100; }
+
+// The free hand's grip in front of the weapon takes hold of it: the barrel then follows the line between the hands
+// (keeping the angle it had to it), its roll the hand at the trigger.
+void hold_with_both(const xr::Input& in, const Settings& s, const ssne::VrGameState& st, bool allowed) {
+    const int mh = main_hand(s), oh = 1 - mh;
+    for (int h = 0; h < 2; h++) if (!in.hand[h].squeeze) g_two_grip[h] = false;
+    const bool pressed = in.hand[oh].squeeze && !g_two_was[oh];
+    for (int h = 0; h < 2; h++) g_two_was[h] = in.hand[h].squeeze;
+    const int id = st.weapon;
+    allowed &= s.vr_two_hands && g_hand[0].ok && g_hand[1].ok && !st.dual && id >= 0 && id != 1 && id != 11;  // (not the pistol, the bomb)
+    if (!allowed || (g_two >= 0 && (g_two != oh || !in.hand[oh].squeeze))) g_two = -1;
+    if (!allowed) return;
+    const V3 to = metres(g_hand[oh].grip - g_hand[mh].grip);
+    const V3 z = len(to) > .01f ? norm(to) * -1.f : g_hand[mh].aim.z, side = cross(g_hand[mh].aim.y, z);
+    if (len(side) < .2f) return;     // (straight up or down from the hand: no roll to take from it)
+    const V3 x = norm(side);
+    const M3 line{x, cross(z, x), z};
+    if (pressed && g_two < 0) {
+        const V3 at = transpose(gun_aim(mh, id, false, s)) * to;
+        if (-at.z > .05f && -at.z < 2.5f && std::fabs(at.x) < .18f && at.y > -.35f && at.y < .15f) {
+            g_two = oh; g_two_grip[oh] = true;
+            g_two_rel = transpose(line) * g_hand[mh].aim;
+            buzz(oh, .25f, .025f);
+        }
+    }
+    if (g_two >= 0) g_two_aim = line * g_two_rel;
 }
 // Game view -> tracking for the gun in a hand. off: the second of two guns (mirrored).
 Rigid gun_matrix(int hand, int weapon, bool off, const Settings& s) {
@@ -222,7 +326,9 @@ Rigid gun_matrix(int hand, int weapon, bool off, const Settings& s) {
     const M3 straight = transpose(turn_y(yaw * k) * tilt_x(g.pitch * k));  // barrel -> straight ahead
     const M3 aim = gun_aim(hand, weapon, off, s), r = aim * straight;
     const float* o = s.vr_gun_offset[std::clamp(weapon, 0, 11)];
-    return {r, g_hand[hand].grip + aim * V3{off ? -o[0] : o[0], o[1], o[2]} * (g_units / 100) - r * grip};
+    const float n = gun_size(weapon, s);
+    const M3 big{r.x * n, r.y * n, r.z * n};
+    return {big, g_hand[hand].grip + aim * V3{off ? -o[0] : o[0], o[1], o[2]} * (g_units / 100) - big * grip};
 }
 V3 muzzle_of(int hand, int weapon, bool off, const Settings& s) {
     V3 m = kGuns[std::clamp(weapon, 0, 11)].muzzle;
@@ -331,7 +437,7 @@ void close_wheel(bool take) {
     Wheel& w = g_wheel;
     const int n = int(w.items.size());
     if (take && w.hover >= 0) {
-        if (w.hover < n) ssne::vr_select_weapon(w.items[size_t(w.hover)]);
+        if (w.hover < n) { ssne::vr_select_weapon(w.items[size_t(w.hover)]); g_weapon_hand = w.hand; }
         else switch (w.hover - n) {
             case ACT_NETRICSA: g_z_pulse = .12f; break;
             case ACT_MENU: g_start_pulse = .12f; break;
@@ -426,7 +532,7 @@ void readout_quads(std::vector<ssne::VkrQuad>& out, int hand, bool off, const ss
     if (off) at.x = -at.x;
     const float hh = .0125f * g_units, dw = .0085f * g_units;
     const float* o = s.vr_gun_offset[id];
-    const V3 c = g_hand[hand].grip + aim * (at + V3{off ? -o[0] : o[0], o[1], o[2]} * (g_units / 100)) + r.y * hh;
+    const V3 c = g_hand[hand].grip + aim * (at * gun_size(id, s) + V3{off ? -o[0] : o[0], o[1], o[2]} * (g_units / 100)) + r.y * hh;
     if (dot(norm(g_head - c), r.z) < .15f) return;  // seen from behind
     const int have = std::clamp(st.ammo[id], 0, 999), places = std::max(2, have > 99 ? 3 : have > 9 ? 2 : 1);
     const bool low = have * 10 <= st.max_ammo[id];
@@ -450,7 +556,7 @@ ssne::VkrEyes::Lens draw_scope(const Rigid& scene, const Settings& s) {
     if (g_tag.weapon != kSniper || !g_hand[mh].ok || g_vehicle || g_wheel.open || g_menu_open) return l;
     const M3 aim = gun_aim(mh, kSniper, false, s);
     const float* o = s.vr_gun_offset[kSniper];
-    const V3 at = g_hand[mh].grip + aim * (kScopeLens + V3{o[0], o[1], o[2]} * (g_units / 100) + V3{0, 0, .002f});
+    const V3 at = g_hand[mh].grip + aim * (kScopeLens * gun_size(kSniper, s) + V3{o[0], o[1], o[2]} * (g_units / 100) + V3{0, 0, .002f});
     const V3 to = metres(at - g_head);
     const float d = len(to), in_line = d > .01f ? dot(norm(to), aim.z * -1.f) : 1.f;
     g_scope = d < (was ? .4f : .32f) && in_line > (was ? .75f : .85f);  // an eye is behind it
@@ -462,7 +568,7 @@ ssne::VkrEyes::Lens draw_scope(const Rigid& scene, const Settings& s) {
     p.tan[0] = p.tan[3] = -half; p.tan[1] = p.tan[2] = half;
     put(inverse(Rigid{aim, muzzle_of(mh, kSniper, false, s)}) * scene, p.view);
     ssne::vkr_draw_panel(p);
-    const V3 r = aim.x * kScopeRadius, u = aim.y * kScopeRadius;
+    const V3 r = aim.x * (kScopeRadius * gun_size(kSniper, s)), u = aim.y * (kScopeRadius * gun_size(kSniper, s));
     l.on = true; l.bold = g_scope; l.edge = kScopeEdge;
     l.center[0] = at.x; l.center[1] = at.y; l.center[2] = at.z;
     l.right[0] = r.x; l.right[1] = r.y; l.right[2] = r.z;
@@ -671,6 +777,18 @@ void wheel_quads(std::vector<ssne::VkrQuad>& out, const ssne::VrGameState& st) {
         const int l = w.hover < n ? w.items[size_t(w.hover)] : 12 + w.hover - n;
         const float hw = std::min(w.radius * .62f, .011f * g_label_aspect[l]);
         if (g_label[l]) add({0, 0, 0}, hw, hw / g_label_aspect[l], 6, g_label[l], nullptr, 0xFFFFFF, 1, 0, 1);
+        const int max = l < 12 ? st.max_ammo[l] : 0;
+        if (max > 0) {  // and its ammunition
+            static VkImageView none = VK_NULL_HANDLE;
+            static float none_aspect = 1;
+            if (!none) none = make_label("Out of ammo", none_aspect);
+            const int have = std::clamp(st.ammo[l], 0, 999), places = have > 99 ? 3 : have > 9 ? 2 : 1;
+            const float y = -.028f, hh = .0085f;
+            if (have == 0 && none) add({0, y, 0}, hh * none_aspect, hh, 6, none, nullptr, 0xFF5040, 1, 0, 1);
+            if (!g_digit[0]) for (int i = 0; i < 10; i++) g_digit[i] = make_digit(i, g_digit_aspect[i]);
+            for (int i = 0, v = have; have > 0 && i < places; i++, v /= 10)
+                if (g_digit[v % 10]) add({.006f * float(places - 1 - 2 * i), y, 0}, hh * g_digit_aspect[v % 10], hh, 6, g_digit[v % 10], nullptr, have * 10 <= max ? 0xFF5040 : 0x7CE8FF, 1, 0, 1);
+        }
     }
 }
 
@@ -680,6 +798,17 @@ void deadzone(float& x, float& y, float dz) {
     if (m <= dz) { x = y = 0; return; }
     const float k = std::min(1.f, (m - dz) / (1 - dz)) / m;
     x *= k; y *= k;
+}
+
+Buttons buttons(const xr::Input& in) {
+    Buttons b;
+    b.reload = in.reload; b.use = in.use; b.jump = in.jump; b.netricsa = in.netricsa; b.menu = in.menu;
+    for (int h = 0; h < 2; h++) {
+        const xr::Hand& o = in.hand[h];
+        b.trigger[h] = o.trigger > .5f; b.grip[h] = o.squeeze; b.wheel[h] = o.wheel;
+        b.stick[h] = o.stick_click && !in.hand[1 - h].stick_click && std::hypot(o.stick[0], o.stick[1]) < .4f;
+    }
+    return b;
 }
 
 void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& st, bool menu_open) {
@@ -693,7 +822,9 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
     g_y_pulse = std::max(0.f, g_y_pulse - dt);
 
     // Both sticks pressed for a moment: recenter.
-    if (in.hand[0].stick_click && in.hand[1].stick_click) {
+    const ControllerKind kind = controller_kind(xr::controller());
+    const bool vive_chord = kind == ControllerKind::Vive && in.hand[0].squeeze && in.hand[1].squeeze && in.hand[0].wheel;  // (no sticks to press)
+    if ((in.hand[0].stick_click && in.hand[1].stick_click) || vive_chord) {
         if (g_chord_t >= 0 && (g_chord_t += dt) > .35f) { recenter(); g_chord_t = -1; }
     } else g_chord_t = 0;
 
@@ -708,7 +839,7 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
     }
 
     const bool any_trigger = in.hand[0].trigger > .5f || in.hand[1].trigger > .5f;
-    if (g_hold_all && !any_trigger && !in.reload && !in.use && !in.jump && !in.hand[0].squeeze && !in.hand[1].squeeze &&
+    if (g_hold_all && !any_trigger && !in.reload && !in.use && !in.jump && !in.netricsa && !in.hand[0].squeeze && !in.hand[1].squeeze &&
         !in.hand[0].wheel && !in.hand[1].wheel) g_hold_all = false;
 
     // The wheel: open while its button is held.
@@ -719,11 +850,24 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
     } else if (g_playing && !menu_open) {  // (driving: without the weapons, for NETRICSA and the other actions)
         static bool was[2];
         for (int h = 0; h < 2; h++) {
-            if (in.hand[h].wheel && !was[h] && g_hand[h].ok && !g_wheel.open) { open_wheel(h, g_vehicle ? uint16_t(0) : st.owned, st.weapon); xr::haptic(h, .2f, .02f); }
+            if (in.hand[h].wheel && !was[h] && g_hand[h].ok && !g_wheel.open && !vive_chord) { open_wheel(h, g_vehicle ? uint16_t(0) : st.owned, st.weapon); xr::haptic(h, .2f, .02f); }
             was[h] = in.hand[h].wheel;
         }
     }
+    {   // The settings: the buttons that select and go back in the game's menus click and close here (a grip is the right button).
+        Buttons b = buttons(in);
+        b.grip[0] = b.grip[1] = b.trigger[0] = b.trigger[1] = b.menu = false;
+        const MenuKeys k = menu_keys(kind, b);
+        static bool was_back = false;
+        g_click = menu_open && k.a;
+        if (menu_open && k.b && !was_back) g_req.menu = true;
+        was_back = k.b;
+    }
+    hold_with_both(in, s, st, g_playing && !g_vehicle && !menu_open && !g_wheel.open);
     if (menu_open) { g_hold_all = true; return; }
+    const bool flat = !g_playing && ssne::player_control_active();  // split screen: played on the panel
+    static bool was_flat = false;
+    if (flat != was_flat) { was_flat = flat; g_hold_all = true; }
 
     float lx = in.hand[0].stick[0], ly = in.hand[0].stick[1], rx = in.hand[1].stick[0], ry = in.hand[1].stick[1];
     if (s.vr_swap_sticks) { std::swap(lx, rx); std::swap(ly, ry); }
@@ -748,6 +892,7 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
     g_pad.x = g_x_pulse > 0; g_pad.y = g_y_pulse > 0;
     g_pad.start = g_start_pulse > 0;
     g_pad.z = g_z_pulse > 0 || in.netricsa;
+    if (g_pad.start || g_pad.z) g_paused_at = g_time;
 
     if (g_playing && !g_vehicle) {
         if (s.vr_move_dir > 0 && g_hand[s.vr_move_dir - 1].ok) {  // walk where that hand points
@@ -764,10 +909,11 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
             turn((rx > 0 ? v : -v) * s.vr_turn_speed * kPi / 180 * dt);
         }
         if (g_hold_all) return;
-        g_pad.r = in.hand[mh].trigger > .5f;
-        g_pad.b = in.hand[oh].trigger > .5f || in.reload;
+        const bool both_fire = st.dual && has_reload_button(kind);  // a gun in each hand: each trigger fires
+        g_pad.r = in.hand[mh].trigger > .5f || (both_fire && in.hand[oh].trigger > .5f);
+        g_pad.b = (!both_fire && in.hand[oh].trigger > .5f) || in.reload;
         g_pad.a = in.use;
-        g_pad.l = in.jump || in.hand[0].squeeze || in.hand[1].squeeze;
+        g_pad.l = in.jump || (grips_jump(kind) && ((in.hand[0].squeeze && !g_two_grip[0]) || (in.hand[1].squeeze && !g_two_grip[1])));
         // The sniper rifle: its scope works whenever it is held to the eye, so the game's own zoom (which takes the
         // rifle away) isn't used; the button changes the magnification.
         if (st.weapon == kSniper && !st.zoomed) {
@@ -795,16 +941,27 @@ void game_input(const xr::Frame& f, const Settings& s, const ssne::VrGameState& 
         g_pad.r = in.hand[mh].trigger > .5f;
         g_pad.b = in.hand[oh].trigger > .5f || in.reload;
         g_pad.a = in.use;
-        g_pad.l = in.jump || (in.hand[0].squeeze && !g_drive.held[0]) || (in.hand[1].squeeze && !g_drive.held[1]);
+        g_pad.l = in.jump || (grips_jump(kind) && ((in.hand[0].squeeze && !g_drive.held[0]) || (in.hand[1].squeeze && !g_drive.held[1])));
+    } else if (flat) {
+        g_pad.lx = lx; g_pad.ly = ly;
+        if (!turn_click) { g_pad.cx = rx; g_pad.cy = ry; }
+        if (g_hold_all) return;
+        g_pad.r = in.hand[mh].trigger > .5f;
+        g_pad.b = in.hand[oh].trigger > .5f || in.reload;
+        g_pad.a = in.use;
+        g_pad.l = in.jump || (grips_jump(kind) && (in.hand[0].squeeze || in.hand[1].squeeze));
+        g_pad.x = in.hand[0].wheel; g_pad.y = in.hand[1].wheel;
     } else {                 // menus, films
         g_pad.lx = lx; g_pad.ly = ly;
         if (!turn_click) { g_pad.cx = rx; g_pad.cy = ry; }
         if (g_hold_all) return;
-        g_pad.a = any_trigger || in.use || in.jump;
-        g_pad.b = in.reload || in.hand[0].squeeze || in.hand[1].squeeze;
-        // (Add / Delete Player, Default Settings: a wheel button, or a stick pressed straight down)
-        auto press = [&](int h) { return in.hand[h].stick_click && !in.hand[1 - h].stick_click && std::hypot(in.hand[h].stick[0], in.hand[h].stick[1]) < .4f; };
-        g_pad.x = in.hand[0].wheel || press(0); g_pad.y = in.hand[1].wheel || press(1);
+        const ControllerKind c = kind;
+        Buttons b = buttons(in);
+        b.menu = g_start_pulse > 0;  // (a tap; held it opens the VR options)
+        if (c == ControllerKind::Simple) g_pad.start = false;
+        const MenuKeys k = menu_keys(c, b);
+        g_pad.a = k.a; g_pad.b = k.b;
+        g_pad.x = k.x; g_pad.y = k.y;  // (Add / Delete Player, Default Settings)
     }
 }
 
@@ -822,18 +979,42 @@ void recenter() { g_need_anchor = g_need_height = true; g_panel.set = g_hud.set 
 
 void begin_session(const Settings&) {
     recenter();
+    g_level_seen = false;
+    g_worn = {};
+    g_two = -1;
+    g_behind = false;
     g_stats_known = false;
     g_hold_all = true;
     g_wheel.open = false;
 }
+
+// The headset was lying somewhere (nothing on a head keeps this still) and then put on: what counted as the eyes'
+// height and the front was the table's.
+static void watch_headset() {
+    auto& w = g_worn;
+    const V3 dir = g_head_r.z;
+    if (len(metres(g_head - w.at)) > .004f || dot(dir, w.dir) < .99997f) {
+        if (!w.lay || w.since == 0) { w.at = g_head; w.dir = dir; }
+        w.since = g_time;
+    } else if (g_time - w.since > 3) w.lay = true;
+    if (!w.lay || len(metres(g_head - w.at)) < .25f) { w.settled = g_time; w.settle = g_head; return; }
+    if (len(metres(g_head - w.settle)) > .05f) { w.settle = g_head; w.settled = g_time; }
+    if (g_time - w.settled < 1) return;
+    w = {};
+    recenter();
+}
+
+bool weapon_left(const Settings& s) { return main_hand(s) == 0; }
 
 std::string debug_line() {
     char b[400];
     const ssne::VrGameState st = ssne::vr_game_state();
     snprintf(b, sizeof(b), "yaw %.1f head %.1f anchor %.2f %.2f %.2f headpos %.2f %.2f %.2f cam %.2f %.2f %.2f walked %.2f %.2f weapon %d shots %u health %.0f vehicle %d zoomed %d wheel %d hover %d hands %d%d frames %u game %llu fps %.0f",
              g_yaw * 180 / kPi, yaw_of(g_head_r) * 180 / kPi, g_anchor.x, g_anchor.y, g_anchor.z, g_head.x, g_head.y, g_head.z,
-             g_tag.cam[3], g_tag.cam[7], g_tag.cam[11], g_walk_x, g_walk_z, st.weapon, st.shots, st.health, int(g_vehicle), int(st.zoomed) + 10 * int(g_scope), int(g_wheel.open), g_wheel.hover, int(g_hand[0].ok), int(g_hand[1].ok), g_frames, (unsigned long long)ssne::vkr_stats().frames, g_fps);
-    return b;
+             g_tag.cam[3], g_tag.cam[7], g_tag.cam[11], g_walk_x, g_walk_z, st.weapon, st.shots[0] + st.shots[1], st.health, int(g_vehicle), int(st.zoomed) + 10 * int(g_scope), int(g_wheel.open), g_wheel.hover, int(g_hand[0].ok), int(g_hand[1].ok), g_frames, (unsigned long long)ssne::vkr_stats().frames, g_fps);
+    char c[160];
+    snprintf(c, sizeof(c), " level %d behind %d kept %d two %d main %d speed %.1f", int(st.in_level), int(g_behind), int(ssne::vkr_has_kept_frame()), g_two, g_weapon_hand, g_motion.speed);
+    return std::string(b) + c;
 }
 std::string pad_line() {
     const Pad& p = g_pad;
@@ -846,6 +1027,7 @@ std::string pad_line() {
     return o + "yaw " + std::to_string(int(std::lround(g_yaw * 180 / kPi)));
 }
 bool playing() { return g_playing; }
+bool behind_menu() { return g_behind; }
 const Pad& pad() { return g_pad; }
 Requests take_requests() { Requests r = g_req; g_req = {}; return r; }
 
@@ -873,6 +1055,10 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
     }
     g_menu_open = menu_open;
     g_cockpit = s.vr_cockpit;
+    g_level_horizon = s.vr_level_horizon; g_smooth_vehicle = s.vr_smooth_vehicle;
+    if (s.vr_left_handed != g_was_left_handed) { g_was_left_handed = s.vr_left_handed; g_weapon_hand = -1; }
+    g_time += dt;
+    if (f.head.valid) watch_headset();
     g_frames++; g_fps = f.fps;
 
     const ssne::VrGameState st = ssne::vr_game_state();
@@ -883,7 +1069,8 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
         const bool was_vehicle = g_vehicle, was_playing = g_playing;
         g_playing = t.valid;
         if (t.valid) {
-            const bool fresh = !was_playing || was_vehicle != t.vehicle;
+            const bool fresh = (!was_playing && !(g_behind && g_behind_vehicle == t.vehicle)) || (was_playing && was_vehicle != t.vehicle);
+            if (!g_level_seen) { g_level_seen = true; g_need_height = true; }
             const V3 before{g_tag.cam[3], g_tag.cam[7], g_tag.cam[11]}, now{t.cam[3], t.cam[7], t.cam[11]};
             const bool jumped = !fresh && len(now - before) > 4;  // teleporter, loaded state
             g_tag = t;
@@ -903,12 +1090,19 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
                 if (fresh) g_vehicle_head = yaw_of(g_head_r);
                 g_yaw = wrap(yaw_of(get(t.cam).r) - g_vehicle_head);
             }
-        } else g_vehicle = false;
+            follow_vehicle(fresh || jumped, s);
+            g_behind = false;
+        } else {
+            if (was_playing) { g_behind = ssne::vkr_has_kept_frame() && g_time - g_paused_at < 1.5; g_behind_vehicle = was_vehicle; }
+            g_vehicle = false;
+        }
         if (g_playing != was_playing || g_vehicle != was_vehicle) { g_hold_all = true; if (!g_playing) g_panel.set = false; }
     } else g_playing = false;
+    if (!st.in_level) g_behind = false;
+    ssne::vkr_keep_frame(g_playing || g_behind);
 
     if (f.head.valid && g_need_height) { g_anchor.y = g_head.y; g_need_height = false; }
-    if (f.head.valid && (g_need_anchor || !g_playing)) {
+    if (f.head.valid && (g_need_anchor || (!g_playing && !g_behind))) {
         if (g_need_anchor && g_vehicle) { g_vehicle_head = yaw_of(g_head_r); g_seat_anchor = g_head; }
         g_anchor.x = g_head.x; g_anchor.z = g_head.z;
         g_need_anchor = false;
@@ -916,19 +1110,20 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
     }
     if (g_vehicle && g_playing) g_yaw = wrap(yaw_of(get(g_tag.cam).r) - g_vehicle_head);
 
-    g_time += dt;
     steer_by_hand(f.input, menu_open ? 1.f : dt);
     game_input(f, s, st, menu_open);
 
     // Vibration: shots and hits.
     if (g_stats_known && g_playing && !menu_open) {
-        if (st.shots != g_shots) {
-            xr::haptic(main_hand(s), .35f * s.vr_haptics, .05f);
-            if (st.dual) xr::haptic(1 - main_hand(s), .35f * s.vr_haptics, .05f);
+        for (int h = 0; h < 2; h++) {
+            if (st.shots[h] != g_shots[h]) { buzz(h, .35f * s.vr_haptics, .05f); if (g_two >= 0) buzz(1 - h, .2f * s.vr_haptics, .05f); }
+            if (st.health < g_health - .5f) buzz(h, .55f * s.vr_haptics_hit, .12f);
+            if (seated()) buzz(h, (.04f + .26f * std::min(1.f, g_motion.speed / (25 * g_units))) * s.vr_haptics_engine, .05f);
         }
-        if (st.health < g_health - .5f) for (int h = 0; h < 2; h++) xr::haptic(h, .55f * s.vr_haptics_hit, .12f);
     }
-    g_shots = st.shots; g_health = st.health; g_stats_known = true;
+    if (!menu_open && !ssne::paused() && ssne::pad_motor(0) == 1)  // the game's own rumble
+        for (int h = 0; h < 2; h++) buzz(h, .45f * s.vr_haptics_hit, .06f);
+    g_shots[0] = st.shots[0]; g_shots[1] = st.shots[1]; g_health = st.health; g_stats_known = true;
 
     // What the game's next frame is made with.
     ssne::VrGameInput in;
@@ -986,7 +1181,7 @@ void update(const xr::Frame& f, const Settings& s, bool menu_open) {
     place_panel(s, dt);
 
     g_gaze_age += dt;
-    if (f.input.gaze_valid) { g_gaze = {f.input.gaze[0], f.input.gaze[1], f.input.gaze[2]}; g_gaze_age = 0; }
+    if (f.input.gaze_valid) { g_gaze_seen = true; g_gaze = {f.input.gaze[0], f.input.gaze[1], f.input.gaze[2]}; g_gaze_age = 0; }
     const float s0 = f.input.hand[0].stick[1], s1 = f.input.hand[1].stick[1], sy = std::fabs(s0) > std::fabs(s1) ? s0 : s1;
     g_scroll = std::fabs(sy) > .2f ? sy * dt * 14 : 0;
     g_right_click = f.input.hand[0].squeeze || f.input.hand[1].squeeze;
@@ -1005,7 +1200,7 @@ bool pointer(float& u, float& v, bool& pressed) {
     for (int h = 0; h < 2; h++) if (g_hand[h].ok && (g_hand[h].trigger > .5f || !g_hand[hand].ok)) hand = h;
     if (!g_hand[hand].ok) return false;
     const V3 p = transpose(r) * (metres(g_hand[hand].pos) - at), d = transpose(r) * (g_hand[hand].aim.z * -1.f);
-    pressed = g_hand[hand].trigger > .5f;
+    pressed = g_hand[hand].trigger > .5f || g_click;
     if (d.z > -.05f || p.z <= 0) return false;
     const float t = -p.z / d.z, w = g_menu_size, h = w * 9 / 16;
     u = (p.x + d.x * t) / w + .5f;
@@ -1022,9 +1217,10 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
         const Rigid w = world_from_tracking(), scene = inverse(w) * get(g_tag.cam);
         xr::Target t;
         bool hud_quad = false;
-        if (g_playing && ssne::vkr_has_frame()) {
+        if ((g_playing || g_behind) && ssne::vkr_has_frame()) {
+            const bool kept = !g_playing;  // the level around the pause menu
             // (first: the wrists show parts of it)
-            if (s.vr_hud && !g_wheel.open && xr::acquire(xr::HUD, 1280, 960, t)) {
+            if (s.vr_hud && !kept && !g_wheel.open && xr::acquire(xr::HUD, 1280, 960, t)) {
                 ssne::VkrPanel p;
                 p.w = t.w; p.h = t.h;
                 p.dst = t.image; p.dst_view = t.view; p.dst_format = t.format;
@@ -1038,7 +1234,7 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
             static const float dev = getenv("SSNE_VR_EYE_SCALE") ? float(atof(getenv("SSNE_VR_EYE_SCALE"))) : 1.f;  // development (simulated headsets)
             const float k = std::clamp(s.vr_resolution / 100.f, .3f, 2.f) * (low_spec(s) ? .75f : 1.f) * dev;
             const int ew = std::max(64, int(float(rec.w) * k) & ~7), eh = std::max(64, int(float(rec.h) * k) & ~7);
-            const ssne::VkrEyes::Lens scope = draw_scope(scene, s);
+            const ssne::VkrEyes::Lens scope = kept ? ssne::VkrEyes::Lens{} : draw_scope(scene, s);
             if (xr::acquire(xr::EYES, ew, eh, t)) {
                 ssne::VkrEyes e;
                 e.w = ew; e.h = eh;
@@ -1047,11 +1243,13 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
                     memcpy(e.tan[i], v.tan, 16);
                     const Rigid eye{from_quat(v.pose.q), V3{v.pose.p[0], v.pose.p[1], v.pose.p[2]} * g_units};
                     put(inverse(eye), e.eye[i]);
-                    // Foveation follows the eyes; without them (mode "always") it is centered.
-                    V3 g = g_gaze_age < .3f ? transpose(eye.r) * g_gaze : V3{0, 0, -1};
+                    // Foveation follows the eyes (over a blink); without them it is centered.
+                    V3 g = g_gaze_age < .5f ? transpose(eye.r) * g_gaze : V3{0, 0, -1};
                     if (g.z < -.1f) { e.gaze[i][0] = g.x / -g.z; e.gaze[i][1] = g.y / -g.z; }
                 }
+                e.kept = kept;
                 put(scene, e.scene);
+                put(seated() ? inverse(seat_from_tracking()) * inverse(get(g_tag.body)) * get(g_tag.cam) : scene, e.cockpit);
                 e.inner *= float(s.vr_foveation_size) / 100; e.outer *= float(s.vr_foveation_size) / 100;
                 std::vector<ssne::VkrQuad> wq;
                 const Rigid view = inverse(scene);
@@ -1066,7 +1264,7 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
                 };
                 const int mh = main_hand(s);
                 e.main_hand = mh;
-                e.weapon = !g_vehicle && g_tag.weapon >= 0 && g_hand[mh].ok;
+                e.weapon = !kept && !g_vehicle && g_tag.weapon >= 0 && g_hand[mh].ok;
                 for (int h = 0; h < 2; h++) {
                     const int from = g_hand[h].ok ? h : mh;
                     put(gun_matrix(from, g_tag.weapon, h != mh, s), e.gun[h]);
@@ -1083,15 +1281,16 @@ void draw(const xr::Frame& f, const Settings& s, const gfx::Canvas& canvas) {
                     const V3 sun = to.r * norm({.25f, .8f, -.55f});
                     e.sun[0] = sun.x; e.sun[1] = sun.y; e.sun[2] = sun.z;
                     // The jeep's guns fire straight ahead. (The submarine has its own sights.)
-                    if (s.vr_laser && g_tag.vehicle_kind == 1 && !g_menu_open)
+                    if (s.vr_laser && g_tag.vehicle_kind == 1 && !g_menu_open && !kept)
                         for (int h = 0; h < 2; h++) laser(e.laser[h], to * V3{h ? 1.6f : -1.6f, 1.5f, -1.25f}, to.r.z * -1.f);
                 }
                 e.meshes = meshes.data(); e.nmeshes = int(meshes.size());
+                if (kept) add_quad(wq, g_head - g_head_r.z * (.6f * g_units), g_head_r.x * (6 * g_units), g_head_r.y * (6 * g_units), VK_NULL_HANDLE, nullptr, 0x000000, .55f);
                 if (hud_quad && s.vr_hud_wrist && !g_menu_open) wrist_quads(wq, s);
                 if (g_wheel.open) wheel_quads(wq, st);
                 e.quads = wq.data(); e.nquads = int(wq.size());
                 e.msaa = low_spec(s) ? std::min(2, s.vr_msaa) : s.vr_msaa;
-                e.foveate = ssne::vkr_context().shading_rate && (s.vr_foveation == 2 || (s.vr_foveation == 1 && g_gaze_age < .3f));
+                e.foveate = ssne::vkr_context().shading_rate && (s.vr_foveation == 2 || (s.vr_foveation == 1 && g_gaze_seen));
                 e.dst = t.image; e.dst_view = t.view; e.dst_format = t.format;
                 ssne::vkr_draw_eyes(e);
                 eyes = true;

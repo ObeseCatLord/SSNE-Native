@@ -12,13 +12,15 @@ struct Release {
     std::string version;     // "1.2.1" (tag without the "v")
     std::string asset_url;   // package for this OS
     std::string asset_name;
+    std::string sha256;      // of the package, if GitHub gives it
 };
 
 const char* current_version();  // this launcher's version (SSNE_VERSION)
 
 // Fetches the latest release. True with `r` filled if it is newer than this launcher and has a package for this
 // OS; false otherwise (error set only if the check itself failed).
-bool check(Release& r, std::string& error);
+// `go_on` returning false cancels it.
+bool check(Release& r, const std::string& base_dir, const std::function<bool()>& go_on, std::string& error);
 
 // Downloads and unpacks `r` over `base_dir` (the launcher's folder). progress(step, fraction) may return false to
 // cancel. On success `launcher` is the new launcher's path, to be started in place of this one.

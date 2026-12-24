@@ -53,6 +53,7 @@ bool Disc::read(uint64_t offset, void* dst, size_t len) {
 }
 
 std::vector<uint8_t> Disc::read_vec(uint64_t offset, size_t len) {
+    if (offset > size_ || len > size_ - offset) return {};  // (sizes come from the image: check before allocating)
     std::vector<uint8_t> v(len);
     if (!read(offset, v.data(), len)) v.clear();
     return v;
@@ -93,6 +94,11 @@ bool Disc::parse(std::string& error) {
         uint32_t name_off = be32(e) & 0x00FFFFFF;
         if (name_off >= strtab_len) { error = "File name offset out of range."; return false; }
         std::string name = trim_cstr(strtab + name_off, strtab_len - name_off);
+        // The names become files on this PC: none may lead out of the folder.
+        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos) {
+            error = "The disc has an invalid file name (corrupt or tampered image).";
+            return false;
+        }
         std::string full = stack.back().path.empty() ? name : stack.back().path + "/" + name;
         FstEntry fe;
         fe.path = full;
@@ -160,8 +166,7 @@ bool Disc::extract(const std::string& out_dir, std::string& error, const Progres
 #endif
         if (!f) return false;
         bool ok = fwrite(data, 1, len, f) == len;
-        fclose(f);
-        return ok;
+        return fclose(f) == 0 && ok;
     };
 
     auto boot = read_vec(0, 0x440), bi2 = read_vec(0x440, 0x2000);
@@ -204,7 +209,7 @@ bool Disc::extract(const std::string& out_dir, std::string& error, const Progres
             left -= n; off += n; done += n;
             if (progress && !progress(done, total)) { fclose(out); error = "Cancelled."; return false; }
         }
-        fclose(out);
+        if (fclose(out) != 0) { error = "Could not write " + f.path + " (disk full?)"; return false; }
     }
     return true;
 }

@@ -1,4 +1,4 @@
-// Button prompts: the game draws its controller buttons (A, B, X, Y, Z, L, R) as glyphs of its two text fonts
+// Button prompts: the game draws its controller buttons (A, B, X, Y, Z, L, R, Start) as glyphs of its two text fonts
 // (512x256 texture atlases). When the player uses another controller (or the keyboard and mouse), the port asks for
 // those glyphs to be replaced with the matching Xbox / PlayStation buttons, keycaps or mouse buttons: the atlas is recognized when it is decoded and the glyph
 // rectangles are repainted with the icons from prompt_icons.inc (tools/make_prompt_icons.py).
@@ -25,24 +25,24 @@ struct PromptIcon { int w, h; const uint8_t* rgba; };
 #include "prompt_icons.inc"
 constexpr int kIconCount = int(sizeof(kPromptIcons) / sizeof(kPromptIcons[0]));
 
-// Glyph rectangles in the two font atlases, in GameCube button order A, B, X, Y, Z, L, R.
+// Glyph rectangles in the two font atlases, in GameCube button order A, B, X, Y, Z, L, R, Start (a grey disc in the menu button bar).
 struct Rect { int x, y, w, h; };
 // Icons are painted one height per atlas, whichever GameCube button they replace, so they look alike (fitted to each
 // button's rectangle instead, a keycap on A's 30 x 30 was half again as big as one on X's 22 x 32 or Y's 32 x 22):
 // 20 in the menus (the lowest rectangle there), 26 in the large font of the gameplay hints. Where a rectangle is too
 // narrow the icon is narrowed by up to 15%; where it is too low the icon is as high as it allows.
-struct Layout { int tw, th; Rect slot[7]; int icon_h; };  // texture size; slots with w = 0 are absent; icon height
+struct Layout { int tw, th; Rect slot[8]; int icon_h; };  // texture size; slots with w = 0 are absent; icon height
 const Layout kLayouts[3] = {
     {512, 256, {{480, 2, 30, 30}, {2, 2, 30, 30}, {87, 2, 22, 32}, {203, 7, 32, 22}, {35, 4, 46, 17}, {160, 4, 40, 25},
-      {117, 4, 40, 25}}, 20},  // menu / HUD font
+      {117, 4, 40, 25}, {}}, 20},  // menu / HUD font
     {512, 256, {{242, 121, 28, 29}, {88, 122, 29, 29}, {32, 136, 22, 32}, {134, 186, 30, 21}, {1, 175, 44, 15},
-      {210, 188, 38, 23}, {67, 190, 38, 23}}, 26},  // large font
-    {256, 128, {{48, 18, 28, 28}, {80, 17, 28, 28}, {6, 46, 20, 31}, {69, 51, 30, 20}, {1, 20, 44, 17}, {}, {}}, 20},
+      {210, 188, 38, 23}, {67, 190, 38, 23}, {}}, 26},  // large font
+    {256, 128, {{48, 18, 28, 28}, {80, 17, 28, 28}, {6, 46, 20, 31}, {69, 51, 30, 20}, {1, 20, 44, 17}, {}, {}, {38, 51, 21, 21}}, 20},
     // front-end sprite sheet (menu button bar)
 };
 
 std::mutex g_mutex;
-uint8_t g_map[2][7] = {};        // [0] menus / cutscenes, [1] player control; 0 = GameCube glyph
+uint8_t g_map[2][8] = {};        // [0] menus / cutscenes, [1] player control; 0 = GameCube glyph
 std::atomic<uint32_t> g_generation{0};
 std::atomic<bool> g_active{false};
 std::atomic<bool> g_maps_differ{false};
@@ -130,14 +130,14 @@ uint32_t prompt_apply(Texture& t, uint32_t sample) {
     g_atlas_samples.insert(sample);
     if (!g_active.load()) return 0;
     int m = current_map();
-    uint8_t map[7];
+    uint8_t map[8];
     uint32_t gen;
     {
         std::lock_guard<std::mutex> lk(g_mutex);
-        memcpy(map, g_map[m], 7);
+        memcpy(map, g_map[m], 8);
         gen = g_generation.load();
     }
-    for (int s = 0; s < 7; s++)
+    for (int s = 0; s < 8; s++)
         if (map[s] && kLayouts[layout].slot[s].w)
             paint(t.rgba, t.w, kLayouts[layout].slot[s], map[s], kLayouts[layout].icon_h);
     return (gen << 1 | uint32_t(m)) + 1;
@@ -146,14 +146,14 @@ uint32_t prompt_apply(Texture& t, uint32_t sample) {
 } // namespace ssne::gx
 
 namespace ssne {
-void set_button_prompts(const uint8_t menu[7], const uint8_t control[7]) {
+void set_button_prompts(const uint8_t menu[8], const uint8_t control[8]) {
     using namespace gx;
     std::lock_guard<std::mutex> lk(g_mutex);
     bool active = false, differ = false;
-    for (int s = 0; s < 7; s++) { active |= menu[s] || control[s]; differ |= menu[s] != control[s]; }
-    if (!memcmp(g_map[0], menu, 7) && !memcmp(g_map[1], control, 7)) return;
-    memcpy(g_map[0], menu, 7);
-    memcpy(g_map[1], control, 7);
+    for (int s = 0; s < 8; s++) { active |= menu[s] || control[s]; differ |= menu[s] != control[s]; }
+    if (!memcmp(g_map[0], menu, 8) && !memcmp(g_map[1], control, 8)) return;
+    memcpy(g_map[0], menu, 8);
+    memcpy(g_map[1], control, 8);
     g_maps_differ = differ;
     g_active = active;
     g_generation++;

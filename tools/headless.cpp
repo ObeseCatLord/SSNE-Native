@@ -132,19 +132,19 @@ int main(int argc, char** argv) {
             state_ops.push_back({atof(v.substr(0, c).c_str()), a == "--save-state", v.substr(c + 1)});
         }
         else if (a == "--ps-prompts") {  // PlayStation glyphs, Xbox-style layout
-            const uint8_t menu[7] = {ssne::PS_CROSS, ssne::PS_CIRCLE, ssne::PS_R1, ssne::PS_L1, ssne::PS_TRIANGLE, ssne::PS_CROSS, ssne::PS_R2};
-            const uint8_t ctl[7] = {ssne::PS_SQUARE, ssne::PS_CIRCLE, ssne::PS_R1, ssne::PS_L1, ssne::PS_TRIANGLE, ssne::PS_CROSS, ssne::PS_R2};
+            const uint8_t menu[8] = {ssne::PS_CROSS, ssne::PS_CIRCLE, ssne::PS_R1, ssne::PS_L1, ssne::PS_TRIANGLE, ssne::PS_CROSS, ssne::PS_R2, ssne::PS_OPTIONS};
+            const uint8_t ctl[8] = {ssne::PS_SQUARE, ssne::PS_CIRCLE, ssne::PS_R1, ssne::PS_L1, ssne::PS_TRIANGLE, ssne::PS_CROSS, ssne::PS_R2, ssne::PS_OPTIONS};
             ssne::set_button_prompts(menu, ctl);
         }
         else if (a == "--kb-prompts") {  // keyboard / mouse prompts of the port's default bindings
             auto key = [](const char* n) { return ssne::prompt_key_glyph(n); };
-            const uint8_t menu[7] = {key("Space"), key("Escape"), key("Q"), key("F"), key("Tab"), key("Space"), key("Left Ctrl")};
-            const uint8_t ctl[7] = {key("E"), key("R"), key("Q"), ssne::MS_WHEEL_UP, key("Tab"), key("Space"), ssne::MS_LEFT};
+            const uint8_t menu[8] = {key("Space"), key("Escape"), key("Q"), key("F"), key("Tab"), key("Space"), key("Left Ctrl"), key("Return")};
+            const uint8_t ctl[8] = {key("E"), key("R"), key("Q"), ssne::MS_WHEEL_UP, key("Tab"), key("Space"), ssne::MS_LEFT, key("Return")};
             ssne::set_button_prompts(menu, ctl);
         }
         else if (a == "--xbox-prompts") {  // Xbox layout button prompts (jump on A, use on X)
-            const uint8_t menu[7] = {ssne::XB_A, ssne::XB_B, ssne::XB_RB, ssne::XB_LB, ssne::XB_Y, ssne::XB_A, ssne::XB_RT};
-            const uint8_t ctl[7] = {ssne::XB_X, ssne::XB_B, ssne::XB_RB, ssne::XB_LB, ssne::XB_Y, ssne::XB_A, ssne::XB_RT};
+            const uint8_t menu[8] = {ssne::XB_A, ssne::XB_B, ssne::XB_RB, ssne::XB_LB, ssne::XB_Y, ssne::XB_A, ssne::XB_RT, ssne::XB_MENU};
+            const uint8_t ctl[8] = {ssne::XB_X, ssne::XB_B, ssne::XB_RB, ssne::XB_LB, ssne::XB_Y, ssne::XB_A, ssne::XB_RT, ssne::XB_MENU};
             ssne::set_button_prompts(menu, ctl);
         }
         else if (a == "--fps" && i + 1 < argc) ssne::set_frame_limit(atoi(argv[++i]));

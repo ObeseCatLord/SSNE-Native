@@ -1,6 +1,8 @@
 #include "cabin.h"
 #include "video.h"
 
+#include "ssne/runtime.h"
+
 #include <SDL_opengl.h>
 #include <SDL_vulkan.h>
 #include <imgui.h>
@@ -11,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <unordered_map>
 
 #ifdef SSNE_VULKAN
 #include <imgui_impl_vulkan.h>
@@ -116,6 +119,17 @@ bool create_swapchain(SDL_Window* win, bool sync) {
         g_sc.done.push_back(s);
     }
     return true;
+}
+
+// The window system took the surface away (a graphics driver restart, some Wayland compositors): make another one.
+void renew_surface(SDL_Window* win) {
+    const ssne::VkrContext& c = ssne::vkr_context();
+    destroy_swapchain();
+    ssne::vkr_wait_idle();
+    if (g_surface) vkDestroySurfaceKHR(c.instance, g_surface, nullptr);
+    g_surface = VK_NULL_HANDLE;
+    ssne::log_message("[vulkan] the window's surface was lost: making a new one");
+    if (!SDL_Vulkan_CreateSurface(win, c.instance, &g_surface)) { g_surface = VK_NULL_HANDLE; g_lost = true; }
 }
 
 void image_barrier(VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags2 src, VkAccessFlags2 dst) {
@@ -283,12 +297,15 @@ void present(SDL_Window* win, VkImageView src, const float uv[4], float aspect, 
         flush();
         if (!create_swapchain(win, sync)) return;
         begin();
+        if (!g_open) return;
     }
     uint32_t idx = 0;
     VkSemaphore got = g_acquired[g_acquire];
     const ssne::VkrContext& c = ssne::vkr_context();
     VkResult r = vkAcquireNextImageKHR(c.device, g_sc.sc, sync ? 1000000000ull : 0, got, VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) { flush(); destroy_swapchain(); return; }
+    if (r == VK_ERROR_SURFACE_LOST_KHR) { flush(); renew_surface(win); return; }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) { flush(); destroy_swapchain(); return; }
+    if (r == VK_ERROR_DEVICE_LOST) g_lost = true;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { flush(); return; }  // not ready
     g_acquire = (g_acquire + 1) % 4;
     image_barrier(g_sc.images[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -319,7 +336,8 @@ void present(SDL_Window* win, VkImageView src, const float uv[4], float aspect, 
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &g_sc.done[idx];
     pi.swapchainCount = 1; pi.pSwapchains = &g_sc.sc; pi.pImageIndices = &idx;
     r = vkQueuePresentKHR(c.queue, &pi);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
+    if (r == VK_ERROR_SURFACE_LOST_KHR) renew_surface(win);
+    else if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
         // (Suboptimal without a new size, e.g. a rotated screen: keep it.)
         int nw = 0, nh = 0;
         SDL_Vulkan_GetDrawableSize(win, &nw, &nh);
@@ -493,9 +511,18 @@ void ui_texture(uint64_t& id, int w, int h, const void* rgba) {
 #ifdef SSNE_VULKAN
     if (g_vk) {
         begin();
-        // (A replaced picture stays until exit: five small ones per save at most.)
+        static std::unordered_map<uint64_t, VkImageView> views;
+        if (id) {  // replaced: the pool has room for 32
+            flush();
+            ssne::vkr_wait_idle();
+            ImGui_ImplVulkan_RemoveTexture(reinterpret_cast<VkDescriptorSet>(uintptr_t(id)));
+            begin();
+            ssne::vkr_free_texture(views[id]);
+            views.erase(id);
+        }
         VkImageView v = ssne::vkr_texture(w, h, rgba);
         id = v ? uint64_t(uintptr_t(ImGui_ImplVulkan_AddTexture(ssne::vkr_linear_sampler(), v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))) : 0;
+        if (id) views[id] = v;
         return;
     }
 #endif

@@ -22,6 +22,7 @@ struct VrFrameTag {
     float bob = 0;          // vertical view bob included in cam (units)
     float walked_x = 0, walked_z = 0, turned = 0;  // VrGameState's, as of this frame
     uint32_t seq = 0;
+    double time = 0;         // when the game drew it, seconds
 };
 
 // The host's side of the game hooks, sent before every game frame.
@@ -50,7 +51,8 @@ struct VrGameState {
     bool dual = false;
     uint16_t owned = 0;      // weapons in the inventory (bit = id)
     int ammo[12] = {}, max_ammo[12] = {};  // -1: needs none
-    uint32_t shots = 0;      // counts shots of the player (fire haptics)
+    uint32_t shots[2] = {};  // counts the player's shots by hand, 0 left, 1 right (fire haptics)
+    bool in_level = false;   // there is a player (also in the pause menu and films)
     float health = 0;
     float walked_x = 0, walked_z = 0;  // sum of the body_dx / body_dz the player was given
     float turned = 0;        // sum of the turns the game made itself (spawn points, teleporters), radians, + = right

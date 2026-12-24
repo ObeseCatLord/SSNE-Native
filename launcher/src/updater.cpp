@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "gc/sha256.h"
 #include "gc/zip.h"
 #include "platform.h"
 
@@ -27,6 +28,7 @@ std::string S(const fs::path& p) {
 }
 
 const char* kLatestUrl = "https://api.github.com/repos/SashexSRB/SSNE-Native/releases/latest";
+const char* kReleases = "https://github.com/SashexSRB/SSNE-Native/releases/download/";
 #ifdef _WIN32
 const char* kAssetSuffix = "-Windows-x64.zip";
 const char* kLauncherName = "SSNE-Native.exe";
@@ -65,22 +67,38 @@ bool newer(const std::string& a, const std::string& b) {  // a > b
     return x > y;
 }
 
-// Moves `from` to `to`, replacing it. A file in use (the running launcher on Windows) can't be replaced but can be
-// renamed: it's moved aside first, and deleted now or, failing that, by cleanup() after the restart.
-bool replace_file(const fs::path& from, const fs::path& to, std::vector<std::string>& leftovers, std::string& error) {
-    std::error_code ec;
-    fs::create_directories(to.parent_path(), ec);
-    if (fs::exists(to, ec)) {
-        fs::path old = to;
-        old += ".old";
-        fs::remove(old, ec);
-        fs::rename(to, old, ec);
-        if (ec) { error = "cannot replace " + S(to) + ": " + ec.message(); return false; }
-        fs::remove(old, ec);
-        if (ec) leftovers.push_back(S(old));
+// Puts the new files in place. The old ones are moved aside (a file in use, like the running launcher on Windows, can't
+// be replaced but can be renamed) and only deleted when all the new ones are there; otherwise they go back. What can't
+// be deleted yet is left to cleanup() after the restart.
+bool replace_files(const std::vector<std::pair<fs::path, fs::path>>& moves, std::vector<std::string>& leftovers, std::string& error) {
+    std::error_code ec, ignored;
+    struct Done { fs::path to, old; };  // old: empty if there was none
+    std::vector<Done> done;
+    auto undo = [&] {
+        for (auto it = done.rbegin(); it != done.rend(); ++it) {
+            fs::remove(it->to, ignored);
+            if (!it->old.empty()) fs::rename(it->old, it->to, ignored);
+        }
+    };
+    for (const auto& [from, to] : moves) {
+        fs::create_directories(to.parent_path(), ec);
+        fs::path old;
+        if (fs::exists(to, ec)) {
+            old = to;
+            old += ".old";
+            fs::remove(old, ec);
+            fs::rename(to, old, ec);
+            if (ec) { error = "cannot replace " + S(to) + ": " + ec.message(); undo(); return false; }
+        }
+        done.push_back({to, old});
+        fs::rename(from, to, ec);
+        if (ec) { error = "cannot move " + S(to) + " into place: " + ec.message(); undo(); return false; }
     }
-    fs::rename(from, to, ec);
-    if (ec) { error = "cannot move " + S(to) + " into place: " + ec.message(); return false; }
+    for (const Done& d : done) {
+        if (d.old.empty()) continue;
+        fs::remove(d.old, ec);
+        if (ec) leftovers.push_back(S(d.old));
+    }
     return true;
 }
 
@@ -88,25 +106,36 @@ bool replace_file(const fs::path& from, const fs::path& to, std::vector<std::str
 
 const char* current_version() { return SSNE_VERSION; }
 
-bool check(Release& r, std::string& error) {
+bool check(Release& r, const std::string& base_dir, const std::function<bool()>& go_on, std::string& error) {
     const char* url = getenv("SSNE_UPDATE_URL");  // testing: another release feed
-    fs::path tmp = fs::temp_directory_path() / "ssne-native-latest.json";
-    if (!platform::download(url ? url : kLatestUrl, S(tmp), nullptr, error)) return false;
+    fs::path tmp = P(base_dir) / "latest-release.json";  // (not the shared temporary folder: others could put a file there)
+    const bool got = platform::download(url ? url : kLatestUrl, S(tmp), [&](uint64_t, uint64_t) { return go_on(); }, error);
+    if (!got) {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        fs::remove(P(S(tmp) + ".log"), ec);
+        return false;
+    }
     std::ifstream in(tmp, std::ios::binary);
     std::string js((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
     std::error_code ec;
     fs::remove(tmp, ec);
-    fs::remove(S(tmp) + ".log", ec);
+    fs::remove(P(S(tmp) + ".log"), ec);
     std::string tag = json_string(js, "tag_name", 0);
     if (tag.empty()) { error = "no release information"; return false; }
     r.version = tag[0] == 'v' ? tag.substr(1) : tag;
     if (!newer(r.version, current_version())) return false;
     for (size_t at = 0;;) {
+        const size_t asset = at;
         std::string u = json_string(js, "browser_download_url", at, &at);
         if (u.empty()) break;
         if (u.size() > strlen(kAssetSuffix) && u.compare(u.size() - strlen(kAssetSuffix), std::string::npos, kAssetSuffix) == 0) {
+            if (!url && u.compare(0, strlen(kReleases), kReleases) != 0) { error = "unexpected download address"; return false; }
             r.asset_url = u;
+            size_t end = 0;  // GitHub's checksum of the package is in the same entry, before the address
+            const std::string sum = json_string(js, "digest", asset, &end);
+            r.sha256 = end && end < at && sum.compare(0, 7, "sha256:") == 0 ? sum.substr(7) : "";
             r.asset_name = u.substr(u.rfind('/') + 1);
             return true;
         }
@@ -132,6 +161,7 @@ bool install(const Release& r, const std::string& base_dir,
         error = "download failed: " + error;
         return false;
     }
+    if (!r.sha256.empty() && gc::sha256_file(S(part)) != r.sha256) { error = "the download is damaged (wrong checksum); try again"; return false; }
     fs::rename(part, pkg, ec);
     if (!progress("Unpacking", 0)) { error = "cancelled"; return false; }
 #ifdef _WIN32
@@ -160,11 +190,11 @@ bool install(const Release& r, const std::string& base_dir,
     if (!fs::exists(root / kLauncherName, ec)) { error = "the package has no " + std::string(kLauncherName); return false; }
     progress("Installing", 0);
     std::vector<std::string> leftovers;
-    std::vector<fs::path> moves;
+    std::vector<std::pair<fs::path, fs::path>> moves;
     for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-        if (it->is_regular_file(ec)) moves.push_back(it->path());
-    for (const fs::path& f : moves)
-        if (!replace_file(f, base / f.lexically_relative(root), leftovers, error)) return false;
+        if (it->is_regular_file(ec)) moves.push_back({it->path(), base / it->path().lexically_relative(root)});
+    if (ec) { error = "cannot read the unpacked files: " + ec.message(); return false; }
+    if (!replace_files(moves, leftovers, error)) return false;
     if (!leftovers.empty()) {
         std::ofstream out(base / kLeftovers, std::ios::app);
         for (auto& l : leftovers) out << l << "\n";

@@ -162,7 +162,8 @@ public:
         data_size = le64(h + 16);
         block = le32(h + 24);
         nblocks = le32(h + 28);
-        if (!block || block > (64u << 20) || !nblocks || uint64_t(nblocks) * block < data_size) {
+        if (!block || block > (64u << 20) || !nblocks || uint64_t(nblocks) * block < data_size ||
+            uint64_t(nblocks) * 12 > file.size()) {
             err = "GCZ header is invalid.";
             return false;
         }
@@ -327,6 +328,7 @@ public:
     }
 
     bool read_table(uint64_t off, uint32_t csize, std::vector<uint8_t>& out, std::string& err) {
+        if (csize > file.size()) { err = "table is truncated"; return false; }
         std::vector<uint8_t> c(csize);
         if (!file.read(off, c.data(), c.size())) { err = "table is truncated"; return false; }
         return decompress(c.data(), c.size(), out.data(), out.size(), err);
@@ -373,6 +375,7 @@ public:
         for (uint32_t i = 0; i < n_raw; i++) {
             const uint8_t* p = &rt[i * 24];
             RawData r{be64(p), be64(p + 8), be32(p + 16), be32(p + 20)};
+            if (r.off > iso_size || r.size > iso_size - r.off) { err = "WIA/RVZ raw data table is corrupt."; return false; }
             uint64_t skip = r.off % 0x8000;  // groups start at 32 KiB boundaries
             r.off -= skip;
             r.size += skip;
@@ -439,13 +442,14 @@ public:
 
     const std::vector<uint8_t>* load(uint32_t gi, uint64_t disc_off, size_t len) {
         for (auto& c : cache)
-            if (c.group == int64_t(gi)) { c.use = ++tick; return &c.data; }
+            if (c.group == int64_t(gi) && c.data.size() >= len) { c.use = ++tick; return &c.data; }
         Cached* slot = &cache[0];
         for (auto& c : cache) if (c.use < slot->use) slot = &c;
         slot->group = -1;
         slot->data.assign(len, 0);
         const Group& g = groups[gi];
         std::string e;
+        if (g.size > file.size() || g.packed > len * 2 + (1u << 20)) { error_ = "WIA/RVZ group table is corrupt"; return nullptr; }
         if (g.size) {
             comp.resize(g.size);
             if (!file.read(g.off, comp.data(), comp.size())) { error_ = "read error (file truncated?)"; return nullptr; }

@@ -1,5 +1,6 @@
 // ssne-port: the PC executable. Boots the recompiled game on a guest thread and shows a live
 // status window (game log, GPU/disc/audio activity) while the GX renderer is being built.
+#include <functional>
 #include <SDL.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -26,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "ssne/file.h"
 #include "ssne/audio.h"
 #include "ssne/exi.h"
 #include "ssne/gx.h"
@@ -41,6 +43,7 @@
 #include "video.h"
 #ifdef SSNE_VULKAN
 #include "vr.h"
+#include "vr_prompts.h"
 #include "xr.h"
 #endif
 #include "png_write.h"
@@ -339,6 +342,7 @@ void close_pad(SDL_JoystickID id) {
     SDL_GameControllerClose(g_pads[i]);
     g_pads[i] = nullptr;
     if (!g_last_pad) g_last_pad = first_pad();
+    for (int d = 0; d < SDL_NumJoysticks(); d++) if (SDL_IsGameController(d)) open_pad(d);  // (a fifth one waiting takes the place)
 }
 // The player (0-3) a controller slot plays, -1 if not used.
 int slot_player(int slot) { return g_set.pad_player[slot] - 1; }
@@ -576,24 +580,20 @@ SDL_Scancode menu_fallback_key(int act) {
 
 #ifdef SSNE_VULKAN
 bool g_vr_live = false;  // the headset runs the loop
+bool g_vr_pad = false;   // in the headset: a gamepad was used last, not the VR controllers
 #else
 constexpr bool g_vr_live = false;
 #endif
 
 void update_prompts() {
-    uint8_t menu[7] = {}, control[7] = {};
+    uint8_t menu[8] = {}, control[8] = {};  // (Start is only shown in menus)
     static const int kSlots[7] = {port::ACT_A, port::ACT_B, port::ACT_X, port::ACT_Y, port::ACT_Z, port::ACT_L, port::ACT_R};
     std::string style = g_set.prompts;
 #ifdef SSNE_VULKAN
-    if (g_vr_live && style == "auto") {  // in the headset: triggers RT / LT, grips RB / LB, and the controller's own face buttons
-        const std::string& c = port::xr::controller();
-        auto is = [&](const char* n) { return c.find(n) != std::string::npos; };
-        const bool index = is("index"), frame = is("frame"), faces = !index && !is("vive_controller") && !is("motion_controller") && !is("odyssey") && !is("simple");
-        const uint8_t fire = g_set.vr_left_handed ? ssne::XB_LT : ssne::XB_RT, other = g_set.vr_left_handed ? ssne::XB_RT : ssne::XB_LT;
-        const uint8_t use = index ? ssne::XB_B : faces ? ssne::XB_A : ssne::XB_MENU, wheel = faces ? ssne::XB_B : ssne::GLYPH_GC;
-        const uint8_t m[7] = {fire, ssne::XB_LB, uint8_t(frame ? ssne::GLYPH_DPAD_LEFT : faces ? ssne::XB_Y : ssne::XB_LS), uint8_t(faces ? ssne::XB_B : ssne::XB_RS), ssne::XB_LB, ssne::XB_LB, fire};  // (Z closes NETRICSA: so does going back)
-        const uint8_t g[7] = {use, other, ssne::XB_RS, ssne::XB_RS, uint8_t(frame ? ssne::XB_Y : wheel), ssne::XB_RB, fire};
-        ssne::set_button_prompts(m, g);
+    if (g_vr_live && !g_vr_pad) {  // in the headset: the buttons of its controllers, whatever the window shows
+        port::vr::controller_prompts(port::vr::controller_kind(port::xr::controller()), port::vr::weapon_left(g_set), g_set.vr_swap_sticks,
+                                     ssne::player_control_active() && !port::vr::playing(), menu, control);
+        ssne::set_button_prompts(menu, control);
         return;
     }
 #endif
@@ -620,10 +620,11 @@ void update_prompts() {
         }
         if (uint8_t g = first(g_set.kb[port::ACT_L], true)) menu[0] = g;
         for (const port::Bind& b : g_set.kb[port::ACT_START])
-            if (b == port::Bind::key(SDL_SCANCODE_ESCAPE)) menu[1] = kbm_glyph(b);
+            if (b == port::Bind::key(SDL_SCANCODE_ESCAPE)) menu[1] = kbm_glyph(b); else if (b.type == port::Bind::KEY && !menu[7]) menu[7] = kbm_glyph(b);
     } else if (style != "gamecube") {
         bool ps = style == "playstation";
         for (int s = 0; s < 7; s++) menu[s] = control[s] = prompt_glyph(g_set.pad[kSlots[s]], ps);
+        menu[7] = control[7] = prompt_glyph(g_set.pad[port::ACT_START], ps);
         if (g_set.pad[port::ACT_L].type == port::Bind::PAD_BUTTON) menu[0] = prompt_glyph(g_set.pad[port::ACT_L], ps);
     }
     ssne::set_button_prompts(menu, control);
@@ -707,7 +708,11 @@ void update_input(float dt) {
     PlayerInput players[4];
     PlayerInput& kbm = players[std::clamp(g_set.kbm_player - 1, 0, 3)];
     float* act = kbm.act;
-    const Uint8* k = SDL_GetKeyboardState(nullptr);
+    static Uint8 k[SDL_NUM_SCANCODES];
+    memcpy(k, SDL_GetKeyboardState(nullptr), sizeof(k));
+    static bool alt_return = false;  // Alt+Enter is fullscreen, not Start; Enter counts again once released
+    alt_return = k[SDL_SCANCODE_RETURN] && (alt_return || k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT]);
+    if (alt_return) k[SDL_SCANCODE_RETURN] = 0;
     Uint32 mb = g_mouse_captured ? SDL_GetMouseState(nullptr, nullptr) : 0;
     bool kb_ok = !ImGui::GetIO().WantCaptureKeyboard;
     bool wheel_on[2] = {g_wheel[0].step(dt), g_wheel[1].step(dt)};
@@ -798,6 +803,7 @@ void update_input(float dt) {
 #ifdef SSNE_VULKAN
     if (g_vr_live) {  // the headset's controllers play player 1
         const port::vr::Pad& v = port::vr::pad();
+        if (v.a || v.b || v.x || v.y || v.l || v.r || v.z || v.start) g_vr_pad = false;
         PlayerInput& me = players[0];
         auto press = [&](int a, bool on) { if (on) me.act[a] = 1; };
         press(port::ACT_A, v.a); press(port::ACT_B, v.b); press(port::ACT_L, v.l); press(port::ACT_R, v.r);
@@ -1047,7 +1053,7 @@ void save_thumbnail(int slot) {
 void handle_state_result() {
     ssne::SavestateResult res;
     if (!ssne::savestate_take_result(res)) return;
-    toast("Slot " + std::to_string(g_state_slot_busy) + ": " + res.message);
+    toast((g_state_slot_busy ? "Slot " + std::to_string(g_state_slot_busy) : std::string("Headset closed")) + ": " + res.message);
     if (res.save && res.ok) save_thumbnail(g_state_slot_busy);
 }
 
@@ -1085,6 +1091,9 @@ void fill_state_slots(port::MenuInfo& mi) {
         }
     }
     for (int i = 0; i < 5; i++) mi.slots[i] = cache[i];
+    static port::MenuInfo::Slot closed;
+    if (now == last) closed.when = state_time(0, closed.exists);
+    mi.auto_slot = closed;
 }
 
 // The frame rate shown is that of new game images on screen, not of frames the game produced: when the GPU falls
@@ -1263,8 +1272,18 @@ void apply_settings(SDL_Window* win) {
     }
 }
 
+// Command-line options hold for one run: what they changed is saved as it was before, unless the player changed it since.
+std::vector<std::function<void(port::Settings&)>> g_overrides;
+template <class T> void set_for_this_run(T port::Settings::*m, T v) {
+    const T old = g_set.*m;
+    g_set.*m = v;
+    g_overrides.push_back([m, v, old](port::Settings& s) { if (s.*m == v) s.*m = old; });
+}
+
 void save_now() {
-    if (!port::save_settings(g_set, g_settings_path)) log_line("[port] could not save " + g_settings_path);
+    port::Settings out = g_set;
+    for (auto it = g_overrides.rbegin(); it != g_overrides.rend(); ++it) (*it)(out);
+    if (!port::save_settings(out, g_settings_path)) log_line("[port] could not save " + g_settings_path);
 }
 
 } // namespace
@@ -1281,39 +1300,40 @@ int main(int argc, char** argv) {
     }
     g_settings_path = base_dir + "settings.ini";
     bool have_file = port::load_settings(g_set, g_settings_path);
-    // Command-line options override settings.ini for this run (and are saved if the menu changes anything).
+    // Command-line options override settings.ini for this run.
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) data_dir = argv[++i];
         else if (a == "--headless") headless = true;
-        else if (a == "--fullscreen") g_set.fullscreen = true;
-        else if (a == "--volume" && i + 1 < argc) g_set.volume = std::clamp(atoi(argv[++i]), 0, 200);
-        else if (a == "--mute") g_set.muted = true;
-        else if (a == "--vr") g_set.vr = true;
-        else if (a == "--no-vr") g_set.vr = false;
+        else if (a == "--fullscreen") set_for_this_run(&port::Settings::fullscreen, true);
+        else if (a == "--windowed") set_for_this_run(&port::Settings::fullscreen, false);
+        else if (a == "--volume" && i + 1 < argc) set_for_this_run(&port::Settings::volume, std::clamp(atoi(argv[++i]), 0, 200));
+        else if (a == "--mute") set_for_this_run(&port::Settings::muted, true);
+        else if (a == "--vr") set_for_this_run(&port::Settings::vr, true);
+        else if (a == "--no-vr") set_for_this_run(&port::Settings::vr, false);
         else if (a == "--memcard" && i + 1 < argc) memcard = argv[++i];
         else if (a == "--no-memcard") memcard = "-";
-        else if (a == "--renderer" && i + 1 < argc) g_set.renderer = argv[++i];
+        else if (a == "--renderer" && i + 1 < argc) set_for_this_run(&port::Settings::renderer, std::string(argv[++i]));
         else if (a == "--aspect" && i + 1 < argc) {
             std::string v = argv[++i];
-            for (int k = 0; k < kAspectCount; k++) if (v == kAspects[k].name) g_set.aspect = k;
+            for (int k = 0; k < kAspectCount; k++) if (v == kAspects[k].name) set_for_this_run(&port::Settings::aspect, k);
         }
         else if (a == "--scale" && i + 1 < argc) {  // 0 = automatic, "native" (or -1) = native resolution
             std::string v = argv[++i];
-            g_set.scale = v == "native" ? -1 : std::clamp(atoi(v.c_str()), -1, 8);
+            set_for_this_run(&port::Settings::scale, v == "native" ? -1 : std::clamp(atoi(v.c_str()), -1, 8));
         }
-        else if (a == "--fov" && i + 1 < argc) g_set.fov = std::clamp(atoi(argv[++i]), 45, 110);
+        else if (a == "--fov" && i + 1 < argc) set_for_this_run(&port::Settings::fov, std::clamp(atoi(argv[++i]), 45, 110));
         else if (a == "--fps" && i + 1 < argc) {
             std::string v = argv[++i];
-            g_set.fps_limit = v == "unlimited" ? 0 : std::max(0, atoi(v.c_str()));
-            if (g_set.fps_limit != 0) g_set.fps_limit = std::max(g_set.fps_limit, port::kMinFpsLimit);
+            const int f = v == "unlimited" ? 0 : std::max(0, atoi(v.c_str()));
+            set_for_this_run(&port::Settings::fps_limit, f ? std::max(f, int(port::kMinFpsLimit)) : 0);
         }
     }
     ssne::set_fatal_handler(throw_fatal);
     if (memcard.empty()) {
         // One card per region, like Dolphin (a PAL save isn't a USA save): the disc ID's 4th letter is the region.
         std::string region = "USA";
-        if (FILE* bf = fopen((data_dir + "/sys/boot.bin").c_str(), "rb")) {
+        if (FILE* bf = ssne::open_file(data_dir + "/sys/boot.bin", "rb")) {
             char id[4] = {};
             if (fread(id, 1, 4, bf) == 4 && (id[3] == 'P' || id[3] == 'D' || id[3] == 'F')) region = "EUR";
             else if (id[3] == 'J') region = "JAP";
@@ -1324,7 +1344,7 @@ int main(int argc, char** argv) {
     ssne::exi_configure_memcard(memcard == "-" ? std::string() : memcard);
     {   // save states: states/<disc ID>/slotN.state (+ .bmp thumbnail)
         std::string id = "unknown";
-        if (FILE* bf = fopen((data_dir + "/sys/boot.bin").c_str(), "rb")) {
+        if (FILE* bf = ssne::open_file(data_dir + "/sys/boot.bin", "rb")) {
             char b[7] = {};
             if (fread(b, 1, 6, bf) == 6) id = b;
             fclose(bf);
@@ -1510,6 +1530,9 @@ int main(int argc, char** argv) {
             if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL) g_input_pad = false;
             else if (e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_CONTROLLERAXISMOTION && std::abs(e.caxis.value) > 16000)) {
                 g_input_pad = true;
+#ifdef SSNE_VULKAN
+                g_vr_pad = true;
+#endif
                 int slot = pad_slot(e.type == SDL_CONTROLLERBUTTONDOWN ? e.cbutton.which : e.caxis.which);
                 if (slot >= 0) g_last_pad = g_pads[slot];
             }
@@ -1529,15 +1552,15 @@ int main(int argc, char** argv) {
                     if (e.key.keysym.mod & KMOD_SHIFT) { g_set.top_bar = (g_set.top_bar + 2) % 3; changed = true; }
                     else g_show_overlay = !g_show_overlay;
                 }
-                if (sc == SDL_SCANCODE_F3) { g_set.muted = !g_set.muted; changed = true; }
-                if (sc == SDL_SCANCODE_F10) {
+                if (sc == SDL_SCANCODE_F3 && !e.key.repeat) { g_set.muted = !g_set.muted; changed = true; }
+                if (sc == SDL_SCANCODE_F10 && !e.key.repeat) {
                     int k = -1;
                     for (int j = 0; j < 4; j++) if (kFpsModes[j] == g_set.fps_limit) k = j;
                     g_set.fps_limit = kFpsModes[(k + 1) % 4];
                     changed = true;
                     log_line("[port] frame rate limit: " + fps_mode_name(g_set.fps_limit));
                 }
-                if (sc == SDL_SCANCODE_F8) {
+                if (sc == SDL_SCANCODE_F8 && !e.key.repeat) {
                     g_set.aspect = (g_set.aspect + 1) % kAspectCount;
                     changed = true;
                     log_line(std::string("[port] aspect ratio: ") + kAspects[g_set.aspect].name);
@@ -1567,7 +1590,7 @@ int main(int argc, char** argv) {
                     toast("Volume " + std::to_string(g_set.volume) + "%");
                 }
                 if (sc == SDL_SCANCODE_F2) release_mouse();
-                if (sc == SDL_SCANCODE_F11 || (sc == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT))) {
+                if (!e.key.repeat && (sc == SDL_SCANCODE_F11 || (sc == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
                     g_set.fullscreen = !g_set.fullscreen;
                     changed = true;
                 }
@@ -1621,10 +1644,18 @@ int main(int argc, char** argv) {
         float dt = float(now - last) / 1000.0f;
         last = now;
 #ifdef SSNE_VULKAN
+        static bool vr_was_live = false;
+        static uint32_t vr_closing = 0;
+        if (vr_closing && (!ssne::savestate_pending() || SDL_GetTicks() > vr_closing)) quit = true;
         port::xr::Frame xf;
         if (port::xr::created()) {
             port::xr::poll();
-            if (port::xr::quit_requested()) quit = true;
+            if (port::xr::quit_requested()) {  // closed from the headset, or the runtime shuts down: keep the player's place
+                if (g_ssne_has_game_code && have_game_image() && ssne::vr_game_state().in_level && !ssne::savestate_pending()) {
+                    request_state(true, 0);
+                    vr_closing = SDL_GetTicks() + 3000;
+                } else quit = true;
+            }
             const bool was = g_vr_live;
             g_loop_phase = "waiting for the headset";
             g_vr_live = port::xr::begin_frame(xf);
@@ -1634,8 +1665,12 @@ int main(int argc, char** argv) {
                 release_mouse();
             }
         } else g_vr_live = false;
-        if (!g_vr_live) { static bool was_live = false; if (was_live || port::xr::created()) { ssne::vr_set_input({}); ssne::vr_frame_tick(0); } was_live = false; }
+        if (!g_vr_live) {
+            if (vr_was_live || port::xr::created()) { ssne::vr_set_input({}); ssne::vr_frame_tick(0); }
+            vr_was_live = false;
+        }
         else {
+            vr_was_live = true;
             if (port::menu_take_recenter()) port::vr::recenter();
             if (port::menu_take_screenshot()) take_screenshot(base_dir);
             g_loop_phase = "running GPU frames";
@@ -1673,7 +1708,7 @@ int main(int argc, char** argv) {
         constexpr bool away = false;
 #endif
         // A save / load requested from the menu needs the game to reach its next frame: don't hold it meanwhile.
-        ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || background || away);
+        ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || ((background || away) && !(ssne::savestate_pending() && g_state_slot_busy == 0)));
         handle_state_result();
         if (background) SDL_Delay(15);  // nothing to show: keep the CPU/GPU mostly idle
         update_prompts();
@@ -1757,6 +1792,9 @@ int main(int argc, char** argv) {
             mi.vr_available = true;
             mi.vr_running = g_vr_live;
             mi.vr_status = vr_status;
+#ifdef SSNE_VULKAN
+            mi.vr_controller = int(port::vr::controller_kind(port::xr::controller()));
+#endif
             mi.vr_gaze = port::xr::has_gaze();
             mi.vr_foveation = gfx::vulkan() && ssne::vkr_context().shading_rate;
 #endif
@@ -1827,11 +1865,15 @@ int main(int argc, char** argv) {
                     if (t >= 0 && SDL_GetTicks() >= t * 1000) {
                         char name[64];
                         snprintf(name, sizeof(name), "vr_%.1f_", t);
-                        if (port::vr::playing()) for (int k = 0; k < 2; k++) gfx::save_eye(k, (std::string(name) + (k ? "R.bmp" : "L.bmp")).c_str());
+                        if (port::vr::playing() || port::vr::behind_menu()) for (int k = 0; k < 2; k++) gfx::save_eye(k, (std::string(name) + (k ? "R.bmp" : "L.bmp")).c_str());
                         if (c.view) gfx::save_window((std::string(name) + "panel.bmp").c_str());
                         log_line(std::string("[dev] ") + name + (port::vr::playing() ? "playing " : "panel ") + port::vr::debug_line());
                         t = -1;
                     }
+            }
+            {   // development: SSNE_VR_EXIT_AT=T closes the game as the headset's menu does (which saves to slot 0)
+                static double exit_at = getenv("SSNE_VR_EXIT_AT") ? atof(getenv("SSNE_VR_EXIT_AT")) : -1;
+                if (exit_at >= 0 && SDL_GetTicks() >= exit_at * 1000) { exit_at = -1; port::xr::request_exit(); }
             }
             if (window_shot && SDL_GetTicks() >= shot_at) { gfx::save_window(window_shot); quit = true; }
             continue;

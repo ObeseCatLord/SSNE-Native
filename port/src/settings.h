@@ -121,7 +121,12 @@ struct Settings {
     bool vr_ammo_screens = true;     // a readout on each gun
     bool vr_cockpit = true;          // vehicles: in the driver's seat, with controls to grab
     bool vr_scope_live = true;       // the sniper scope's picture is always on, not only at the eye
-    float vr_gun_offset[12][5] = {}; // per weapon (0-11): cm right, up, back; degrees up, right
+    float vr_gun_offset[12][7] = {}; // per weapon (0-11): cm right, up, back; degrees up, right, roll; percent larger
+    bool vr_two_hands = true;        // the free hand can hold the weapon too: it points where both hands do
+    bool vr_weapon_hand = true;      // the weapon goes to the hand whose wheel it was picked with
+    bool vr_level_horizon = false;   // vehicles: the seat turns with the vehicle but doesn't lean
+    bool vr_smooth_vehicle = true;   // vehicles move in between the game's 60 frames a second
+    float vr_haptics_engine = 1.0f;  // 0..1, vehicles
     float vr_scope_zoom = 5.0f;      // sniper rifle
     bool vr_hud = true;
     bool vr_hud_wrist = true;        // health and ammunition on the wrists, the rest in front of the head

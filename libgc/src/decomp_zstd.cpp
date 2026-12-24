@@ -179,6 +179,7 @@ size_t read_huffman(const uint8_t* p, size_t len, HufTable& h) {
     int max_bits = highbit(sum) + 1;
     uint32_t left = (1u << max_bits) - sum;
     if (left & (left - 1)) throw Error();  // must be a power of two
+    if (nw > 255) throw Error();
     w[nw++] = uint8_t(highbit(left) + 1);
     if (max_bits > 11) throw Error();
     // Table: weights in increasing order occupy increasing index ranges.
@@ -405,6 +406,7 @@ bool zstd(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len, std:
             if (!single) in++;  // window descriptor (the whole output is our window)
             static const int dict_sz[4] = {0, 1, 2, 4};
             in += size_t(dict_sz[dict_flag]);
+            if (in > src_len) throw Error();
             if (dict_flag) {
                 // A dictionary ID of 0 means "no dictionary"; anything else we can't decode.
                 uint32_t id = 0;

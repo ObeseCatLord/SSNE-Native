@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ssne/file.h"
 #include "gx_gl.h"
 #include "gx_gpu_frame.h"
 #include "gx_shaders.h"
@@ -349,7 +350,7 @@ int g_dump_n = 0;
 FILE* g_dump_log = nullptr;
 
 void write_bmp(const std::string& path, int w, int h, const std::vector<uint32_t>& px) {  // px row 0 = top
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = open_file(path, "wb");
     if (!f) return;
     int row = (w * 3 + 3) & ~3;
     uint32_t size = 54 + uint32_t(row) * uint32_t(h);
@@ -669,7 +670,7 @@ std::string cache_file(uint64_t h) {
 
 GLuint load_cached_program(uint64_t h) {
     if (!g_cache_ok) return 0;
-    FILE* f = fopen(cache_file(h).c_str(), "rb");
+    FILE* f = open_file(cache_file(h), "rb");
     if (!f) return 0;
     char magic[8];
     uint64_t drv = 0;
@@ -699,14 +700,14 @@ void save_program(GLuint p, uint64_t h) {
     GetProgramBinary(p, len, &got, &fmt, bin.data());
     if (got <= 0) return;
     std::string path = cache_file(h), tmp = path + ".tmp";
-    FILE* f = fopen(tmp.c_str(), "wb");
+    FILE* f = open_file(tmp, "wb");
     if (!f) return;
     uint32_t f32 = fmt, l32 = uint32_t(got);
     bool ok = fwrite("SSNESHD1", 1, 8, f) == 8 && fwrite(&g_driver_hash, 8, 1, f) == 1 && fwrite(&f32, 4, 1, f) == 1 &&
               fwrite(&l32, 4, 1, f) == 1 && fwrite(bin.data(), 1, size_t(got), f) == size_t(got);
     ok = (fclose(f) == 0) && ok;
-    if (ok) { std::remove(path.c_str()); ok = std::rename(tmp.c_str(), path.c_str()) == 0; }
-    if (!ok) std::remove(tmp.c_str());
+    if (ok) ok = replace_file(tmp, path);
+    if (!ok) remove_file(tmp);
 }
 
 void init_shader_cache() {
@@ -760,7 +761,7 @@ void init_setups() {
     std::vector<std::string> mine;
     std::string path = g_cache_dir.empty() ? std::string() : g_cache_dir + "/setups.txt";
     if (!path.empty()) {
-        if (FILE* f = fopen(path.c_str(), "rb")) {
+        if (FILE* f = open_file(path, "rb")) {
             std::string text;
             char buf[65536];
             for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
@@ -768,7 +769,7 @@ void init_setups() {
             mine = read_setups(text);
         }
         // Rewritten without duplicates (or started over in another format), then appended to.
-        if ((g_setups_file = fopen(path.c_str(), "wb"))) {
+        if ((g_setups_file = open_file(path, "wb"))) {
             fprintf(g_setups_file, "%s\n", kSetupsHeader);
             for (const auto& k : mine)
                 if (g_known_setups.emplace(k, true).second) fprintf(g_setups_file, "%s\n", to_hex(k).c_str());
@@ -1469,7 +1470,7 @@ void execute(GpuFrame& f) {
         if (g_dump_dir.empty()) g_dump_dir = "/tmp/claude-0";
         g_dump_req = false;
         g_dump_n = 0;
-        g_dump_log = fopen((g_dump_dir + "/frame.txt").c_str(), "w");
+        g_dump_log = open_file((g_dump_dir + "/frame.txt"), "w");
         if (g_dump_log) fprintf(g_dump_log, "frame %llu, scale %d, %zu commands, renderer %s\n", (unsigned long long)g_frame_no, g_scale,
                                 f.cmds.size(), g_info.c_str());
     }

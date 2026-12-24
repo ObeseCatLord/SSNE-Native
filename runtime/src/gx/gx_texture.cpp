@@ -25,9 +25,10 @@ inline uint32_t from5a3(uint16_t v) {
 inline uint32_t fromIA8(uint16_t v) { uint32_t i = v & 0xFF; return rgba(i, i, i, v >> 8); }
 
 struct Source {
-    const uint8_t* tmem = nullptr;  // preloaded texture in TMEM
+    const uint8_t* tmem = nullptr;  // TMEM, for a texture preloaded there
+    uint32_t base = 0;              // where in it
     uint32_t addr = 0;              // or guest RAM
-    uint8_t b(uint32_t o) const { return tmem ? tmem[o & 0xFFFFF] : mem_read8(addr + o); }
+    uint8_t b(uint32_t o) const { return tmem ? tmem[(base + o) & 0xFFFFF] : mem_read8(addr + o); }
     uint16_t h(uint32_t o) const { return uint16_t(b(o) << 8 | b(o + 1)); }
 };
 
@@ -245,7 +246,7 @@ const Texture* get_texture(int map) {
     }
     Source src;
     bool preloaded = (img1 >> 21) & 1;
-    if (preloaded) src.tmem = g.tmem + ((img1 & 0x7FFF) << 5);
+    if (preloaded) { src.tmem = g.tmem; src.base = (img1 & 0x7FFF) << 5; }
     else src.addr = (img3 & 0xFFFFFF) << 5;
     uint32_t size = data_size(fmt, w, h);
     // Mip levels (GPU renderer only; the software rasterizer samples the base level): decoded when the min

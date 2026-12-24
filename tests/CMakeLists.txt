@@ -26,3 +26,7 @@ add_test(NAME extract COMMAND gctool extract ${T}/test.iso ${T}/extracted)
 add_test(NAME recompiled_cpu COMMAND cpu_test ${T}/extracted)
 set_tests_properties(recompiled_cpu PROPERTIES DEPENDS extract)
 add_test(NAME symbols_tool COMMAND ssne-symbols ${T}/test.dol ${T}/test.sym)
+
+add_executable(vr_prompts_test vr_prompts_test.cpp)
+target_include_directories(vr_prompts_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
+add_test(NAME vr_prompts COMMAND vr_prompts_test)

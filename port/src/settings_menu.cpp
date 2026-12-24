@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 namespace port {
 
@@ -16,7 +17,7 @@ bool g_open = false;
 bool g_rumble_test = false;
 bool g_recenter = false, g_screenshot = false;
 bool g_exit_requested = false;  // "Exit game" button
-int g_state_req_slot = 0;       // Save states tab: requested slot (0 = none)
+int g_state_req_slot = -1;      // Save states tab: requested slot (-1 = none)
 bool g_state_req_save = false;
 int g_select_tab = -1;  // tab to select on the next frame
 struct Capture { bool active = false; bool pad = false; int action = 0; int slot = 0; } g_cap;
@@ -451,7 +452,7 @@ bool tab_gamepad(Settings& s, const MenuInfo& info) {
         if (ImGui::Combo("On-screen buttons", &cur, kNames, 5)) { s.prompts = kIds[cur]; ch = true; }
         help("The buttons the game shows in menus and hints (\"A Select\", \"Press A to skip\").\n"
              "Automatic shows your keys and mouse buttons, or Xbox / PlayStation buttons when you play with a\n"
-             "controller, matching your bindings.");
+             "controller, matching your bindings. In a headset: the buttons of its controllers.");
     }
     ImGui::TextColored(kDim, "Click a slot, then press a controller button or pull a trigger. Right-click clears. Esc cancels.");
     if (ImGui::BeginTable("##pad", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
@@ -491,22 +492,25 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     if (ImGui::CollapsingHeader("Controls")) {
         static const char* const kKeys[][2] = {
             {"Trigger (weapon hand)", "Fire; select in menus, skip films"},
-            {"Trigger (other hand)", "Zoom / reload / ammo type"},
-            {"Grips", "Jump; back in menus"},
+            {"Trigger (other hand)", "Zoom / reload / ammo type. With two guns: fires the second one too"},
+            {"Grips", "Jump; back in menus. In front of the weapon: hold it with both hands"},
             {"Left stick", "Walk, drive; move in menus"},
             {"Right stick left / right", "Turn, steer"},
             {"Right stick up / down", "Previous / next weapon"},
             {"Hold the wheel button", "Weapon wheel, with NETRICSA, game menu, quick save, quick load and VR options below it"},
             {"Menu button", "Pause; hold: these settings (tap to close them)"},
-            {"Both sticks pressed", "Recenter"},
+            {"Both sticks pressed", "Recenter (Vive: both grips and the left trackpad)"},
             {"Stick pressed + tilted", "Left: D-pad. Right: C-stick"},
-            {"Wheel button or stick press in menus", "Left: X, right: Y (add / delete player, default settings)"},
-            {"In these settings", "Point and pull the trigger; sticks scroll; grip: right click"},
-            {"Touch, Pico, Reverb", "X zoom / reload, A use, Y / B weapon wheel, left menu button"},
-            {"Steam Frame", "D-pad down or X zoom / reload, A use, Y NETRICSA, D-pad left or B weapon wheel, View / Menu"},
-            {"Index", "Left A zoom / reload, left B menu, right A jump, right B use, press a trackpad: weapon wheel"},
-            {"Vive", "Trackpads are the sticks, pressed: weapon wheel; left menu button: menu, right: use"},
-            {"Windows Mixed Reality", "Left menu button: use, right: menu, press a trackpad: weapon wheel"}};
+            {"In these settings", "Point and pull the trigger; sticks scroll; grip: right click"}};
+        // By vr::ControllerKind (vr_prompts.h); in a headset only the one that is held.
+        static const char* const kByController[][2] = {
+            {"Other controllers", "Trigger and grip as above"},
+            {"Touch, Pico, Reverb", "X zoom / reload, A use, Y / B weapon wheel, left menu button. In menus: A select, B back, X and Y as shown"},
+            {"Index", "Left A zoom / reload, left B menu, right A jump, right B use, press a trackpad: weapon wheel. In menus: right A select, right B back, left A: X, right trackpad: Y"},
+            {"Steam Frame", "D-pad down or X zoom / reload, A use, Y NETRICSA, D-pad left or B weapon wheel, View / Menu. In menus: A select, B back, X and Y as shown"},
+            {"Vive", "Trackpads are the sticks, pressed: weapon wheel; left menu button: menu, right: use. In menus: trackpads pressed: X (left), Y (right)"},
+            {"Windows Mixed Reality", "Left menu button: use, right: menu, press a trackpad: weapon wheel. In menus: trackpads pressed: X (left), Y (right)"},
+            {"Simple controllers", "Trigger: fire, select; menu button: pause, back"}};
         if (ImGui::BeginTable("##vrkeys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
             ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthFixed, 190);
             ImGui::TableSetupColumn("Action");
@@ -514,6 +518,12 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn(); ImGui::TextColored(kAccent, "%s", k[0]);
                 ImGui::TableNextColumn(); ImGui::TextWrapped("%s", k[1]);
+            }
+            for (int i = 1; i < int(std::size(kByController)); i++) {
+                if (info.vr_running && info.vr_controller > 0 && i != info.vr_controller) continue;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextColored(kAccent, "%s", kByController[i][0]);
+                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", kByController[i][1]);
             }
             ImGui::EndTable();
         }
@@ -530,6 +540,10 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     ch |= ImGui::Checkbox("Swap sticks", &s.vr_swap_sticks);
     ImGui::SeparatorText("Weapons");
     ch |= ImGui::Checkbox("Left-handed", &s.vr_left_handed);
+    ch |= ImGui::Checkbox("Weapon goes to the hand that picked it", &s.vr_weapon_hand);
+    help("Each hand has its weapon wheel. On: the weapon you pick is then held, and fired, by that hand.");
+    ch |= ImGui::Checkbox("Hold weapons with both hands", &s.vr_two_hands);
+    help("Reach for the barrel with your free hand and hold its grip: the weapon then points along both hands.");
     ch |= ImGui::Checkbox("Aim lasers", &s.vr_laser);
     if (s.vr_laser) {
         ImGui::SetNextItemWidth(260);
@@ -538,6 +552,12 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     ch |= ImGui::Checkbox("Ammunition readouts on the guns", &s.vr_ammo_screens);
     ch |= ImGui::Checkbox("Sit in the driver's seat of vehicles", &s.vr_cockpit);
     help("Hold a grip to take the steering wheel, or the submarine's control stick and throttle. The thumbsticks work too.\nOff: the game's own view from outside, steered with the thumbsticks.");
+    if (s.vr_cockpit) {
+        ch |= ImGui::Checkbox("Keep the horizon level", &s.vr_level_horizon);
+        help("Your seat turns with the vehicle but doesn't lean on slopes. Easier on the stomach.");
+    }
+    ch |= ImGui::Checkbox("Smooth vehicle motion", &s.vr_smooth_vehicle);
+    help("Vehicles run at 60 frames a second in this game: moves you along in between, at your headset's rate.");
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderInt("Weapon angle", &s.vr_gun_pitch, -60, 60, "%d deg");
     help("Tilts the weapons up or down in your hand, if they don't point where you expect.");
@@ -548,12 +568,12 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
         ImGui::SetNextItemWidth(260);
         ImGui::Combo("Weapon", &gun, kGunNames, 12);
         float* o = s.vr_gun_offset[gun];
-        const char* const names[5] = {"Right", "Up", "Back", "Tilt up", "Turn right"};
-        for (int i = 0; i < 5; i++) {
+        const char* const names[7] = {"Right", "Up", "Back", "Tilt up", "Turn right", "Roll right", "Larger"};
+        for (int i = 0; i < 7; i++) {
             ImGui::SetNextItemWidth(260);
-            ch |= ImGui::SliderFloat(names[i], &o[i], i < 3 ? -20.f : -30.f, i < 3 ? 20.f : 30.f, i < 3 ? "%.1f cm" : "%.1f deg");
+            ch |= ImGui::SliderFloat(names[i], &o[i], i < 3 ? -20.f : -30.f, i < 3 ? 20.f : 30.f, i < 3 ? "%.1f cm" : i < 6 ? "%.1f deg" : "%.0f%%");
         }
-        if (ImGui::Button("Reset this weapon")) { for (int i = 0; i < 5; i++) o[i] = 0; ch = true; }
+        if (ImGui::Button("Reset this weapon")) { for (int i = 0; i < 7; i++) o[i] = 0; ch = true; }
         ImGui::TreePop();
     }
     ImGui::SetNextItemWidth(260);
@@ -566,6 +586,9 @@ bool tab_vr(Settings& s, const MenuInfo& info) {
     ch |= slider_pct("Vibration of shots", s.vr_haptics, 0.f, 1.f);
     ImGui::SetNextItemWidth(260);
     ch |= slider_pct("Vibration when hurt", s.vr_haptics_hit, 0.f, 1.f);
+    help("Also the game's own rumble, explosions for instance.");
+    ImGui::SetNextItemWidth(260);
+    ch |= slider_pct("Vibration of vehicles", s.vr_haptics_engine, 0.f, 1.f);
     ImGui::SeparatorText("Picture");
     ImGui::SetNextItemWidth(260);
     ch |= ImGui::SliderInt("Resolution", &s.vr_resolution, 30, 200, "%d%%");
@@ -650,6 +673,13 @@ bool tab_states(Settings& s, const MenuInfo& info) {
         ImGui::EndGroup();
         ImGui::PopID();
     }
+    if (info.auto_slot.exists) {
+        ImGui::Text("When the headset closed the game");
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "%s", info.auto_slot.when.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Load##auto")) { g_state_req_slot = 0; g_state_req_save = false; }
+    }
     ImGui::EndDisabled();
     if (!info.states_dir.empty()) ImGui::TextColored(kDim, "Folder: %s", info.states_dir.c_str());
     return ch;
@@ -667,10 +697,10 @@ bool menu_take_recenter() { bool r = g_recenter; g_recenter = false; return r; }
 bool menu_take_screenshot() { bool r = g_screenshot; g_screenshot = false; return r; }
 bool menu_open() { return g_open; }
 bool menu_take_state_request(int& slot, bool& save) {
-    if (!g_state_req_slot) return false;
+    if (g_state_req_slot < 0) return false;
     slot = g_state_req_slot;
     save = g_state_req_save;
-    g_state_req_slot = 0;
+    g_state_req_slot = -1;
     return true;
 }
 bool menu_take_exit_request() { bool r = g_exit_requested; g_exit_requested = false; return r; }
@@ -733,7 +763,7 @@ bool draw_menu(Settings& s, const MenuInfo& info) {
                                         ImGuiWindowFlags_NoSavedSettings);
     ImGui::TextColored(kAccent, "SERIOUS SAM: NEXT ENCOUNTER NATIVE - Settings");
     ImGui::SameLine();
-    ImGui::TextColored(kDim, "   F12 / Esc to close. Changes apply and save immediately.");
+    ImGui::TextColored(kDim, info.vr_running ? "   Menu button to close. Changes apply and save immediately." : "   F12 / Esc to close. Changes apply and save immediately.");
     ch |= ImGui::Checkbox("Pause in this menu", &s.pause_in_menu);
     ImGui::SameLine();
     ch |= ImGui::Checkbox("Pause in the background", &s.pause_unfocused);

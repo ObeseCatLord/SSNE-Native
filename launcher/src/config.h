@@ -9,6 +9,7 @@ struct LauncherConfig {
     bool installed = false;     // game_data/ extracted from rom_sha1
     bool close_on_launch = true;
     bool fullscreen = false;
+    bool vr = false;            // start in the headset
     bool check_updates = true;  // ask GitHub for a newer release at start
     std::string skip_version;   // a release the player chose to skip
 

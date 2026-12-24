@@ -1,9 +1,10 @@
 #include "config.h"
 
+#include <filesystem>
 #include <fstream>
 
 bool LauncherConfig::load(const std::string& path) {
-    std::ifstream in(path);
+    std::ifstream in(std::filesystem::u8path(path));
     if (!in) return false;
     std::string line;
     while (std::getline(in, line)) {
@@ -17,6 +18,7 @@ bool LauncherConfig::load(const std::string& path) {
         else if (k == "installed") installed = v == "1";
         else if (k == "close_on_launch") close_on_launch = v == "1";
         else if (k == "fullscreen") fullscreen = v == "1";
+        else if (k == "vr") vr = v == "1";
         else if (k == "check_updates") check_updates = v == "1";
         else if (k == "skip_version") skip_version = v;
     }
@@ -24,7 +26,7 @@ bool LauncherConfig::load(const std::string& path) {
 }
 
 bool LauncherConfig::save(const std::string& path) const {
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out(std::filesystem::u8path(path), std::ios::trunc);
     if (!out) return false;
     out << "rom_path=" << rom_path << "\n"
         << "rom_sha1=" << rom_sha1 << "\n"
@@ -32,6 +34,7 @@ bool LauncherConfig::save(const std::string& path) const {
         << "installed=" << (installed ? 1 : 0) << "\n"
         << "close_on_launch=" << (close_on_launch ? 1 : 0) << "\n"
         << "fullscreen=" << (fullscreen ? 1 : 0) << "\n"
+        << "vr=" << (vr ? 1 : 0) << "\n"
         << "check_updates=" << (check_updates ? 1 : 0) << "\n"
         << "skip_version=" << skip_version << "\n";
     return bool(out);

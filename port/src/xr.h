@@ -48,6 +48,7 @@ const std::string& controller();       // interaction profiles in use, "left ...
 bool created();
 bool running();                  // frames are wanted (begin_frame can be called)
 void poll();                     // events: session state; restarts a lost session
+void request_exit();              // development: ends the session as the headset's menu would
 bool quit_requested();           // the player closed the game from the headset's menu (cleared by this call)
 std::string info();              // "SteamVR/OpenXR 2.7, Steam Frame, 2468 x 2584 per eye, 120 Hz, eye tracking"
 bool has_gaze();

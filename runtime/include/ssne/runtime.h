@@ -65,17 +65,20 @@ void savestate_request(bool save, const std::string& path);
 bool savestate_pending();
 bool savestate_take_result(SavestateResult& out);
 bool savestate_read_info(const std::string& path, uint64_t& unix_time);  // false: no (valid) state there
-void savestate_safe_point(PPCContext& ctx);  // internal: called at CcEngine::Flip
-// Button prompts: icons drawn over the game's GameCube button glyphs (A, B, X, Y, Z, L, R in that order) when the
+bool savestate_safe_point(PPCContext& ctx);  // internal: called at CcEngine::Flip; true: a state was loaded
+// Button prompts: icons drawn over the game's GameCube button glyphs (A, B, X, Y, Z, L, R, Start in that order) when the
 // player uses another controller. Icon ids match tools/make_prompt_icons.py (0 = keep the GameCube glyph).
 // `menu` applies in menus and cutscenes, `control` while the player controls Sam.
 enum PromptGlyph : uint8_t {
     GLYPH_GC = 0, XB_A, XB_B, XB_X, XB_Y, XB_LB, XB_RB, XB_LT, XB_RT, XB_LS, XB_RS, XB_VIEW, XB_MENU,
     GLYPH_DPAD_UP, GLYPH_DPAD_DOWN, GLYPH_DPAD_LEFT, GLYPH_DPAD_RIGHT,
     PS_CROSS, PS_CIRCLE, PS_SQUARE, PS_TRIANGLE, PS_L1, PS_R1, PS_L2, PS_R2, PS_L3, PS_R3, PS_SHARE, PS_OPTIONS,
-    MS_LEFT, MS_RIGHT, MS_MIDDLE, MS_WHEEL_UP, MS_WHEEL_DOWN, MS_BACK, MS_FORWARD,  // then the keyboard keycaps
+    MS_LEFT, MS_RIGHT, MS_MIDDLE, MS_WHEEL_UP, MS_WHEEL_DOWN, MS_BACK, MS_FORWARD,
+    // VR controllers (L / R: which hand's)
+    VR_TRIGGER, VR_TRIGGER_L, VR_TRIGGER_R, VR_GRIP, VR_PAD_L, VR_PAD_R, VR_STICK_L, VR_STICK_R,
+    VR_UP_L, VR_UP_R, VR_DOWN_L, VR_DOWN_R, VR_A_L, VR_A_R, VR_B_L, VR_B_R, VR_MENU_L, VR_MENU_R,  // then the keyboard keycaps
 };
-void set_button_prompts(const uint8_t menu[7], const uint8_t control[7]);
+void set_button_prompts(const uint8_t menu[8], const uint8_t control[8]);
 // Glyph id of the keycap for a key by its SDL scancode name ("E", "Space", "Escape", ...), 0 if there is none.
 uint8_t prompt_key_glyph(const char* sdl_scancode_name);
 float fov();

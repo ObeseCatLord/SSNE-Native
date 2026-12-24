@@ -835,9 +835,9 @@ void expand_points_lines(uint8_t prim, const std::vector<Vtx>& v, std::vector<Vt
     static const float kTexOff[8] = {0.f, 1.f / 16, 1.f / 8, 1.f / 4, 1.f / 2, 1.f, 1.f, 1.f};
     uint32_t lp = g.bp[0x22];
     float sx = xfr_f(0x1A), sy = xfr_f(0x1B);
+    out.clear();
     if (sx == 0 || sy == 0) return;
     int ntex = int(std::min<uint32_t>(g.xf_reg[0x3F] & 0xF, 8));
-    out.clear();
     auto push_quad = [&](const Vtx* c, const float dx[4], const float dy[4], const float ts[4], const float tt[4], uint32_t enable_bit) {
         for (int k = 0; k < 4; k++) {
             Vtx q = *c;

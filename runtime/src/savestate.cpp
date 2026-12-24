@@ -141,7 +141,9 @@ void do_load(PPCContext& ctx, const std::string& path) {
     r.bytes(id, 6);
     if (game_id() != id) { finish(false, false, path, std::string("This state is from another release of the game (") + id + ")"); return; }
     if (r.u64() != g_ssne_func_count) { finish(false, false, path, "This state was made with a different game build"); return; }
-    std::vector<uint32_t> chain(r.u32());
+    const uint32_t depth = r.u32();
+    if (!r.ok || depth > 64) { finish(false, false, path, "The state file is damaged"); return; }  // (call_chain: 33 at most)
+    std::vector<uint32_t> chain(depth);
     for (auto& a : chain) a = r.u32();
     uint64_t tb = r.u64();
     r.u64();  // wall-clock time of the save (shown by the port)
@@ -211,23 +213,23 @@ bool savestate_read_info(const std::string& path, uint64_t& unix_time) {
 }
 
 // Called at the start of every CcEngine::Flip (hle.cpp), on the game's main thread.
-void savestate_safe_point(PPCContext& ctx) {
+bool savestate_safe_point(PPCContext& ctx) {
     bool save;
     std::string path;
     {
         std::lock_guard<std::mutex> lk(g_mx);
-        if (!g_req) return;
+        if (!g_req) return false;
         save = g_req_save;
         path = g_req_path;
     }
     std::string why;
     if (!sched_state_check(why)) {
         std::lock_guard<std::mutex> lk(g_mx);
-        if (++g_req_tries < 180) return;  // try again on the next frames (~3 s)
+        if (++g_req_tries < 180) return false;  // try again on the next frames (~3 s)
         g_req = false;
         g_result = {save, false, path, std::string(save ? "Can't save now: " : "Can't load now: ") + why};
         g_have_result = true;
-        return;
+        return false;
     }
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -236,6 +238,7 @@ void savestate_safe_point(PPCContext& ctx) {
     gx_sync();  // the GX thread writes RAM too (EFB copies): let it finish before RAM is saved or replaced
     if (save) do_save(ctx, path);
     else do_load(ctx, path);
+    return !save;
 }
 
 } // namespace ssne

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -21,7 +22,7 @@ static std::string trim(const std::string& s) {
 
 std::vector<KnownDump> load_known_dumps(const std::string& path) {
     std::vector<KnownDump> out;
-    std::ifstream in(path);
+    std::ifstream in(std::filesystem::u8path(path));
     std::string line;
     while (std::getline(in, line)) {
         line = trim(line);

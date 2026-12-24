@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -63,6 +65,7 @@ std::condition_variable g_idle_cv;
 int g_sched_disabled = 0;
 uint64_t g_seq = 0;
 bool g_shutdown = false;
+std::string g_fault;               // a fatal error on another thread than the game's main one (guarded by M)
 thread_local GThread* t_self = nullptr;
 
 // interrupts
@@ -75,7 +78,7 @@ PPCContext g_irq_ctx, g_idle_ctx;
 std::atomic<uint64_t> g_irq_count{0}, g_retraces{0};
 
 // timers
-struct Alarm { uint64_t fire, period; uint32_t handler; };
+struct Alarm { uint64_t fire, period; uint32_t handler; bool queued = false; };  // queued: its handler waits to be run
 std::map<uint32_t, Alarm> g_alarms;   // guarded by TM
 std::mutex TM;
 std::condition_variable g_timer_cv;
@@ -126,7 +129,15 @@ void hand_to(GThread* next) {  // requires M
 
 void wait_for_baton(std::unique_lock<std::mutex>& lk, GThread* self) {
     self->cv.wait(lk, [&] { return g_cur == self || self->st == TState::Dead || g_shutdown; });
+    if (self == g_main && !g_fault.empty()) throw std::runtime_error(g_fault);
     if (self->st == TState::Dead || g_shutdown) throw ThreadExit{};
+}
+
+// A fatal error on another guest thread or in an interrupt handler: the main one stops with it, so the port shows it.
+void fault(const char* message) {  // requires M
+    fprintf(stderr, "[ssne] stopped: %s\n", message);
+    if (g_fault.empty()) g_fault = message;
+    if (g_main) hand_to(g_main);
 }
 
 // Core scheduling decision, called by the running thread.
@@ -160,10 +171,9 @@ void host_thread_main(GThread* g) {
         hand_to(pick(nullptr, false));
     } catch (const ThreadExit&) {
     } catch (const std::exception& e) {
-        fprintf(stderr, "[ssne] guest thread %08X stopped: %s\n", g->addr, e.what());
         std::unique_lock<std::mutex> lk(M);
         g->st = TState::Dead;
-        if (g_cur == g) hand_to(pick(nullptr, false));
+        fault(e.what());
     }
 }
 
@@ -225,7 +235,13 @@ void idle_loop() {
         // Nobody is running: take the baton to run interrupt handlers, then pick a thread.
         g_cur = reinterpret_cast<GThread*>(uintptr_t(1));
         lk.unlock();
-        service(g_idle_ctx);
+        try {
+            service(g_idle_ctx);
+        } catch (const std::exception& e) {
+            lk.lock();
+            fault(e.what());
+            continue;
+        }
         lk.lock();
         g_need_resched = false;
         hand_to(pick(nullptr, false));
@@ -273,9 +289,12 @@ void timer_loop() {
         now_tb = ssne_timebase();
         std::vector<std::pair<uint32_t, uint32_t>> fire;
         for (auto it = g_alarms.begin(); it != g_alarms.end();) {
-            if (it->second.fire <= now_tb) {
-                fire.push_back({it->first, it->second.handler});
-                if (it->second.period) { it->second.fire += it->second.period; ++it; }
+            Alarm& al = it->second;
+            if (al.fire <= now_tb) {
+                // Like the console, periods that passed while the handler couldn't run (the game is paused) are skipped:
+                // they would all run at once later.
+                if (!al.queued) fire.push_back({it->first, al.handler});
+                if (al.period) { al.fire += al.period * ((now_tb - al.fire) / al.period + 1); al.queued = true; ++it; }
                 else it = g_alarms.erase(it);
             } else ++it;
         }
@@ -284,6 +303,11 @@ void timer_loop() {
             // (plain copies: capturing structured bindings needs clang 16, and releases build with older ones)
             uint32_t alarm = f.first, handler = f.second;
             queue_interrupt_work([alarm, handler](PPCContext& c) {
+                {
+                    std::lock_guard<std::mutex> lk(TM);
+                    auto it = g_alarms.find(alarm);
+                    if (it != g_alarms.end()) it->second.queued = false;
+                }
                 c.r[3] = alarm;
                 c.r[4] = IRQ_CONTEXT;
                 ssne_call(c, handler);
@@ -491,8 +515,11 @@ const Named kThreadHooks[] = {
 void call_guest(PPCContext& ctx, uint32_t addr) { ssne_call(ctx, addr); }
 
 void raise_interrupt(int irq) {
-    g_pending_bits.fetch_or(0x80000000u >> irq);
-    g_irq_pending = true;
+    {
+        std::lock_guard<std::mutex> lk(IM);  // (service() clears the flag when it saw nothing pending)
+        g_pending_bits.fetch_or(0x80000000u >> irq);
+        g_irq_pending = true;
+    }
     g_idle_cv.notify_all();
 }
 

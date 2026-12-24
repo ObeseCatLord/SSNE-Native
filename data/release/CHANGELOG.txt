@@ -6,9 +6,18 @@ engine (a few minutes, nothing is downloaded except, once, the new compiler - se
 
 UNRELEASED
   - VR (OpenXR, Windows and Linux): head tracking and motion controllers with 6 degrees of freedom. F12 > VR, or start the game
-    with --vr. See docs/VR.md.
+    with --vr. See docs/VR.md. The launcher has a "VR Headset" switch.
+  - Button prompts for VR controllers (Touch, Index, Vive, Windows Mixed Reality, Steam Frame), and the Start button's prompt
+    for every controller and the keyboard.
   - Vulkan renderer, used first; OpenGL remains as the fallback (F12 > Graphics, or --renderer opengl).
   - Linux on ARM64 (Steam Frame): its own release package. docs/BUILDING.md says how to build the game for it on a PC.
+  - Files and folders with non-English names work everywhere (disc images, save states, screenshots, shader cache).
+  - Damaged or cut off disc images are reported instead of crashing the installer.
+  - Updates are checked against GitHub's checksum and undone completely if a file can't be replaced. Installing and updating
+    can be cancelled.
+  - Save states, timers and threads: several rare hangs and crashes fixed, and unsigned multiplications in the game's code.
+  - Options given on the command line are no longer written to the settings.
+  - Running out of video memory lowers the anti-aliasing instead of ending the game.
 
 SSNE-NATIVE 1.2.7
   - More cheats (github.com/SashexSRB/SSNE-Native/issues/21), F12 > Cheats, single player:

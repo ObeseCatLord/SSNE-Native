@@ -39,6 +39,9 @@ VkrSettings g_set;
 GpuStats g_stats{};
 int g_msaa_max = 1;
 bool g_fsr_tiles = false;
+int g_tile_w = 16, g_tile_h = 16;   // pixels per entry of the shading rate image
+int g_rate_layers = 2;               // 1: the driver has one rate image for both eyes
+bool g_failed = false;               // no memory for the render targets
 
 // ---------------------------------------------------------------- the frame
 // What a draw is, for the VR views.
@@ -60,7 +63,8 @@ struct Current {
     float cabin[4] = {};        // the same of a vehicle's cockpit (Kind::COCKPIT), if there is one
     float gun[4] = {};          // the same of the first-person weapon
     float depth[4] = {};        // the scene's p4, p5 and viewport z scale, offset: depth -> distance
-} g_cur;
+} g_cur, g_kept;                // kept: the last one with a 3D scene (vkr_keep_frame)
+bool g_keep = true;
 VkImageView g_hud_view = VK_NULL_HANDLE;
 uint64_t g_frames = 0;          // frames taken over so far: the clock for evicting textures
 
@@ -195,7 +199,7 @@ void begin_pass(Target& t, bool clear = false, bool color_only = false) {
     VkRenderingInfo i{VK_STRUCTURE_TYPE_RENDERING_INFO};
     if (rate) {
         r.imageView = t.rate.view; r.imageLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
-        r.shadingRateAttachmentTexelSize = {16, 16};
+        r.shadingRateAttachmentTexelSize = {uint32_t(g_tile_w), uint32_t(g_tile_h)};
         i.pNext = &r;
     }
     i.renderArea = {{0, 0}, {uint32_t(t.color.w), uint32_t(t.color.h)}};
@@ -542,9 +546,20 @@ bool setup_target(Target& t, double sx, double sy, float wide, int rows, int lay
     drop_target(t);
     t.sx = sx; t.sy = sy; t.wide = wide; t.layers = layers; t.msaa = msaa; t.rows = rows;
     const int w = t.SX(EFB_W), h = t.SY(rows);
-    create_image(t.color, w, h, layers, 1, msaa, kColor, msaa > 1 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : kTargetUsage);
-    create_image(t.depth, w, h, layers, 1, msaa, kDepth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-    if (msaa > 1) create_image(t.resolve, w, h, layers, 1, 1, kColor, kTargetUsage);
+    for (;;) {
+        bool ok = create_image(t.color, w, h, layers, 1, msaa, kColor, msaa > 1 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : kTargetUsage);
+        ok = ok && create_image(t.depth, w, h, layers, 1, msaa, kDepth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        ok = ok && (msaa <= 1 || create_image(t.resolve, w, h, layers, 1, 1, kColor, kTargetUsage));
+        if (ok) break;
+        destroy(t.color); destroy(t.depth); destroy(t.resolve);
+        if (msaa <= 1) {
+            log_message("[vulkan] no memory for a " + std::to_string(w) + " x " + std::to_string(h) + " picture");
+            g_failed = true;
+            return false;
+        }
+        log_message("[vulkan] not enough memory for " + std::to_string(msaa) + "x anti-aliasing at " + std::to_string(w) + " x " + std::to_string(h) + ": off");
+        t.msaa = msaa = g_msaa_max = 1;
+    }
     g_stats.render_targets++;
     return true;
 }
@@ -1013,7 +1028,7 @@ void compose(const float a[12], const float b[12], float out[12]) {  // b first,
 }
 
 // The game's commands for a VR view, up to the finished picture.
-struct ViewDraw { Place world, sky, gun[2]; bool weapon = false; int main_hand = 1; };
+struct ViewDraw { Place world, cockpit, sky, gun[2]; bool weapon = false; int main_hand = 1; };
 void draw_view(Target& t, const ViewDraw& v) {
     begin_pass(t, true);
     const GpuFrame& f = *g_cur.f;
@@ -1023,7 +1038,8 @@ void draw_view(Target& t, const ViewDraw& v) {
         if (c.type == GpuCmd::CLEAR) { run_clear(t, c); continue; }
         if (c.type == GpuCmd::COPY_TEX) { run_copy_tex(t, c); continue; }
         switch (g_cur.kind[i]) {
-        case Kind::WORLD: case Kind::COCKPIT: run_draw(t, i, &v.world, false); break;
+        case Kind::WORLD: run_draw(t, i, &v.world, false); break;
+        case Kind::COCKPIT: run_draw(t, i, &v.cockpit, false); break;
         case Kind::SKY: run_draw(t, i, &v.sky, false); break;
         case Kind::GUN_MAIN: case Kind::GUN_OTHER:
             if (v.weapon) run_draw(t, i, &v.gun[g_cur.kind[i] == Kind::GUN_MAIN ? v.main_hand : 1 - v.main_hand], false);
@@ -1038,25 +1054,32 @@ void draw_view(Target& t, const ViewDraw& v) {
 void update_rates(Target& t, const VkrEyes& e) {
     t.use_rate = e.foveate && g_fsr_tiles;
     if (!t.use_rate) return;
-    const int w = (t.color.w + 15) / 16, h = (t.color.h + 15) / 16;
+    const int w = (t.color.w + g_tile_w - 1) / g_tile_w, h = (t.color.h + g_tile_h - 1) / g_tile_h, layers = g_rate_layers;
+    const float su = float(g_tile_w) / float(t.color.w), sv = float(g_tile_h) / float(t.color.h);
     if (!t.rate || t.rate.w != w || t.rate.h != h) {
         destroy(t.rate);
-        create_image(t.rate, w, h, 2, 1, 1, VK_FORMAT_R8_UINT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR);
+        if (!create_image(t.rate, w, h, layers, 1, 1, VK_FORMAT_R8_UINT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR)) {
+            t.use_rate = g_fsr_tiles = false;
+            return;
+        }
     }
     const size_t row = size_t(w + 3) & ~size_t(3);
-    Up u = upload(row * size_t(h) * 2, 16);
-    for (int v = 0; v < 2; v++)
+    Up u = upload(row * size_t(h) * size_t(layers), 16);
+    for (int l = 0; l < layers; l++)
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
-                const float tx = e.tan[v][0] + (e.tan[v][1] - e.tan[v][0]) * (float(x) + 0.5f) / float(w);
-                const float ty = e.tan[v][2] + (e.tan[v][3] - e.tan[v][2]) * (float(y) + 0.5f) / float(h);
-                const float r = std::hypot(tx - e.gaze[v][0], ty - e.gaze[v][1]);
-                u.ptr[(size_t(v) * size_t(h) + size_t(y)) * row + size_t(x)] = r < e.inner ? 0 : r < e.outer ? 5 : 10;
+                float r = 1e9f;
+                for (int v = l; v < 2; v += layers) {  // (one image for both eyes: as fine as either needs)
+                    const float tx = e.tan[v][0] + (e.tan[v][1] - e.tan[v][0]) * (float(x) + 0.5f) * su;
+                    const float ty = e.tan[v][2] + (e.tan[v][3] - e.tan[v][2]) * (float(y) + 0.5f) * sv;
+                    r = std::min(r, std::hypot(tx - e.gaze[v][0], ty - e.gaze[v][1]));
+                }
+                u.ptr[(size_t(l) * size_t(h) + size_t(y)) * row + size_t(x)] = r < e.inner ? 0 : r < e.outer ? 5 : 10;
             }
     use(t.rate, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true);
     VkBufferImageCopy c{};
     c.bufferOffset = u.off; c.bufferRowLength = uint32_t(row); c.bufferImageHeight = uint32_t(h);
-    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 2};
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, uint32_t(layers)};
     c.imageExtent = {uint32_t(w), uint32_t(h), 1};
     vkCmdCopyBufferToImage(g_cmd, u.buf, t.rate.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     use(t.rate, VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR, VK_PIPELINE_STAGE_2_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR,
@@ -1086,9 +1109,11 @@ bool vkr_init(const VkrInit& init, std::string& err) {
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &dp};
     vkGetPhysicalDeviceProperties2(g_ctx.physical, &p2);
     if (g_ctx.shading_rate) {
-        auto in = [](uint32_t v, uint32_t a, uint32_t b) { return v >= a && v <= b; };
-        g_fsr_tiles = in(16, fp.minFragmentShadingRateAttachmentTexelSize.width, fp.maxFragmentShadingRateAttachmentTexelSize.width) &&
-                      in(16, fp.minFragmentShadingRateAttachmentTexelSize.height, fp.maxFragmentShadingRateAttachmentTexelSize.height);
+        // 16 pixels where the driver has them (NVIDIA always, AMD has 8).
+        const VkExtent2D lo = fp.minFragmentShadingRateAttachmentTexelSize, hi = fp.maxFragmentShadingRateAttachmentTexelSize;
+        g_tile_w = int(std::max(lo.width, std::min(16u, hi.width))); g_tile_h = int(std::max(lo.height, std::min(16u, hi.height)));
+        g_rate_layers = fp.layeredShadingRateAttachments ? 2 : 1;
+        g_fsr_tiles = lo.width > 0 && lo.height > 0 && g_tile_w > 0 && g_tile_h > 0;
         g_ctx.shading_rate = g_fsr_tiles;
     } else g_fsr_tiles = false;
     char line[256];
@@ -1100,13 +1125,14 @@ bool vkr_init(const VkrInit& init, std::string& err) {
     g_stats = {};
     shaders_init(init.cache_dir, init.sync_pipelines);
     g_ready = true;
+    g_failed = false;
     if (vkr_begin()) {
         const uint32_t white = 0xFFFFFFFFu;
         create_image(g_white, 1, 1, 1, 1, 1, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         upload_image(g_white, {&white});
         vkr_end();
     }
-    log_message("[vulkan] renderer: " + g_info + (g_fsr_tiles ? ", foveated shading available" : ""));
+    log_message("[vulkan] renderer: " + g_info + (g_fsr_tiles ? ", foveated shading " + std::to_string(g_tile_w) + "x" + std::to_string(g_tile_h) + (g_rate_layers == 1 ? " (both eyes alike)" : "") : ""));
     return true;
 }
 
@@ -1124,9 +1150,8 @@ void vkr_shutdown() {
     g_made.clear();
     for (auto& [k, s] : g_samplers) vkDestroySampler(g_ctx.device, s, nullptr);
     g_samplers.clear();
-    destroy(g_cur.vtx); destroy(g_cur.idx);
+    for (Current* c : {&g_cur, &g_kept}) { destroy(c->vtx); destroy(c->idx); *c = Current{}; }
     destroy(g_mesh_vtx); destroy(g_mesh_idx);
-    g_cur = Current{};
     core_shutdown();
     g_ready = false;
 }
@@ -1142,7 +1167,7 @@ int vkr_max_msaa() { return g_msaa_max; }
 int vkr_max_aniso() { return std::max(1, int(g_limits.maxSamplerAnisotropy)); }
 
 bool vkr_begin() {
-    if (!g_ready || !core_begin()) return false;
+    if (!g_ready || g_failed || !core_begin()) return false;
     g_in = nullptr;
     forget_bindings();
     return true;
@@ -1156,6 +1181,7 @@ void vkr_set_frame(std::unique_ptr<GpuFrame> f) {
     auto t0 = std::chrono::steady_clock::now();
     end_pass();
     g_frames++;
+    if (g_keep && g_cur.f && g_cur.f->vr.valid && !f->vr.valid) std::swap(g_cur, g_kept);
     if (g_cur.f) gx::gpu_recycle_frame(std::move(g_cur.f));
     destroy(g_cur.vtx); destroy(g_cur.idx);
     g_cur.f = std::move(f);
@@ -1174,6 +1200,7 @@ void vkr_set_frame(std::unique_ptr<GpuFrame> f) {
     if (g_cur.vtx.mem.map && !fr.vtx.empty()) memcpy(g_cur.vtx.mem.map, fr.vtx.data(), fr.vtx.size());
     if (g_cur.idx.mem.map && !fr.idx.empty()) memcpy(g_cur.idx.mem.map, fr.idx.data(), fr.idx.size() * 4);
     for (auto& t : fr.textures) upload_texture(t.get());
+    if (g_kept.f) for (auto& t : g_kept.f->textures) upload_texture(t.get());  // (still in use)
     evict();
     g_stats.frames++;
     g_stats.frame_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1194,11 +1221,20 @@ const VrFrameTag& vkr_frame_tag() {
     return g_cur.f ? g_cur.f->vr : none;
 }
 
+void vkr_keep_frame(bool on) {
+    g_keep = on;
+    if (on || !g_kept.f) return;
+    gx::gpu_recycle_frame(std::move(g_kept.f));
+    destroy(g_kept.vtx); destroy(g_kept.idx);
+}
+bool vkr_has_kept_frame() { return g_kept.f != nullptr; }
+
 void vkr_draw_flat() {
     if (!g_cur.f || !g_cmd) return;
     auto t0 = std::chrono::steady_clock::now();
     const GpuFrame& f = *g_cur.f;
     if (setup_target(g_flat, g_set.sx, g_set.sy, f.wide, EFB_H, 1, g_set.msaa)) begin_pass(g_flat, true);
+    if (g_failed) return;
     bind_frame();
     for (size_t i = 0; i < f.cmds.size(); i++) {
         const GpuCmd& c = f.cmds[i];
@@ -1217,17 +1253,25 @@ VkrOutput vkr_flat_output() { return {g_out.view, g_out_w, g_out_h, g_out_seq, g
 VkSampler vkr_linear_sampler() { return sampler_for(g_set.smooth ? 6 : 4, true, 0, 0); }
 
 void vkr_draw_eyes(const VkrEyes& e) {
+    struct Swap {  // the kept frame takes the current one's place
+        bool on;
+        Swap(bool k) : on(k) { if (on) { std::swap(g_cur, g_kept); forget_bindings(); } }
+        ~Swap() { if (on) { std::swap(g_cur, g_kept); forget_bindings(); } }
+    } swapped(e.kept);
     if (!g_cur.f || !g_cur.f->vr.valid || !g_cmd || e.w <= 0 || e.h <= 0) return;
     end_pass();
     Target& t = g_eyes;
     setup_target(t, e.w / double(EFB_W), e.h / 448.0, 1, 448, 2, e.msaa);
+    if (g_failed) return;
     update_rates(t, e);
     ViewDraw v;
-    float scene[2][12], gun[2][2][12];
+    float scene[2][12], cockpit[2][12], gun[2][2][12];
     for (int k = 0; k < 2; k++) {
         compose(e.eye[k], e.scene, scene[k]);
         v.world.view[k] = v.sky.view[k] = scene[k];
-        v.world.tan[k] = v.sky.tan[k] = e.tan[k];
+        compose(e.eye[k], e.cockpit, cockpit[k]);
+        v.cockpit.view[k] = cockpit[k];
+        v.world.tan[k] = v.sky.tan[k] = v.cockpit.tan[k] = e.tan[k];
         for (int h = 0; h < 2; h++) {
             compose(e.eye[k], e.gun[h], gun[h][k]);
             v.gun[h].view[k] = gun[h][k];
@@ -1289,11 +1333,12 @@ void vkr_draw_panel(const VkrPanel& p) {
     end_pass();
     Target& t = p.scope ? g_scope : g_hud;
     setup_target(t, p.w / double(EFB_W), p.h / 448.0, 1, 448, 1, p.scope ? g_set.msaa : 1);
+    if (g_failed) return;
     bind_frame();
     if (p.scope) {
         ViewDraw v;
-        v.world.view[0] = v.sky.view[0] = p.view;
-        v.world.tan[0] = v.sky.tan[0] = p.tan;
+        v.world.view[0] = v.sky.view[0] = v.cockpit.view[0] = p.view;
+        v.world.tan[0] = v.sky.tan[0] = v.cockpit.tan[0] = p.tan;
         v.sky.far_away = true;
         draw_view(t, v);
     } else {
@@ -1426,6 +1471,10 @@ VkImageView vkr_texture(int w, int h, const void* rgba) {
     return i.view;
 }
 
+void vkr_free_texture(VkImageView v) {
+    for (Img& i : g_made) if (v && i.view == v) { destroy(i); return; }
+}
+
 VkrImage vkr_make_image(int w, int h, int layers, VkFormat format) {
     Img i;
     VkrImage o;
@@ -1490,7 +1539,7 @@ bool vkr_read_flat(std::vector<uint32_t>& rgba, int& w, int& h) {
     return g_out && read_back(g_out.img, g_out.layout, w, h, 0, rgba);
 }
 bool vkr_read_image(const VkrImage& i, int layer, std::vector<uint32_t>& rgba) {
-    return read_back(i.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, i.w, i.h, layer, rgba);
+    return i.slot >= 0 && read_back(i.image, g_made[size_t(i.slot)].layout, i.w, i.h, layer, rgba);
 }
 
 bool vkr_read_eye(int eye, std::vector<uint32_t>& rgba, int& w, int& h) {

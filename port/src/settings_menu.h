@@ -27,12 +27,14 @@ struct MenuInfo {
     // Save states
     struct Slot { bool exists = false; std::string when; uint64_t tex = 0; int w = 0, h = 0; };
     Slot slots[5];
+    Slot auto_slot;                 // saved when the headset closed the game (slot 0)
     bool states_available = false;  // the game is running (states can be saved / loaded)
     bool cheats_available = false;  // the game's cheat code was found (USA version)
     std::string states_dir;
     // VR
     bool vr_available = false;      // this build has VR
     bool vr_running = false, vr_gaze = false, vr_foveation = false;
+    int vr_controller = 0;  // vr::ControllerKind (vr_prompts.h)
     std::string vr_status;          // the headset, or why there is none
 };
 
@@ -44,7 +46,7 @@ bool menu_take_exit_request();     // the "Exit game" button was pressed (cleare
 bool menu_take_rumble_test();       // the "Test rumble" button was pressed (cleared by this call)
 bool menu_take_recenter();          // the "Recenter" button was pressed (cleared by this call)
 bool menu_take_screenshot();        // the "Screenshot" button was pressed (cleared by this call)
-bool menu_take_state_request(int& slot, bool& save);  // a Save / Load button was pressed (slot 1..5)
+bool menu_take_state_request(int& slot, bool& save);  // a Save / Load button was pressed (slot 1..5; 0: the automatic one)
 
 // Feed SDL events first; returns true if the event was consumed by a pending rebind.
 // Sets `changed` when a binding was assigned.

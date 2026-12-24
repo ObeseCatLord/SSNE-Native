@@ -158,7 +158,7 @@ bool Emitter::integer(uint32_t a, uint32_t i) {
     uint32_t d = RD(i), s = RD(i), A = RA(i);
     switch (OPCD(i)) {
     case 3: emit("/* twi: trap ignored */"); return true;
-    case 7: emit(r(d) + " = uint32_t(int32_t(" + r(A) + ") * " + std::to_string(SIMM(i)) + ");"); return true;
+    case 7: emit(r(d) + " = " + r(A) + " * " + imm(SIMM(i)) + ";"); return true;
     case 8:
         emit(F("{ uint32_t a_ = %s; %s = %s - a_; ctx.xer_ca = a_ <= %s; }", r(A).c_str(), r(d).c_str(),
                imm(SIMM(i)).c_str(), imm(SIMM(i)).c_str()));
@@ -295,8 +295,8 @@ bool Emitter::op31(uint32_t a, uint32_t i) {
     case 136: emit(F("{ uint64_t t_ = uint64_t(~%s) + %s + ctx.xer_ca; %s = uint32_t(t_); ctx.xer_ca = uint32_t(t_ >> 32); }", ra.c_str(), rb.c_str(), rd.c_str())); rc(i, rd); return true; // subfe
     case 200: emit(F("{ uint64_t t_ = uint64_t(uint32_t(~%s)) + ctx.xer_ca; %s = uint32_t(t_); ctx.xer_ca = uint32_t(t_ >> 32); }", ra.c_str(), rd.c_str())); rc(i, rd); return true; // subfze
     case 232: emit(F("{ uint64_t t_ = uint64_t(uint32_t(~%s)) + ctx.xer_ca + 0xFFFFFFFFull; %s = uint32_t(t_); ctx.xer_ca = uint32_t(t_ >> 32); }", ra.c_str(), rd.c_str())); rc(i, rd); return true; // subfme
-    case 104: emit(rd + " = uint32_t(-int32_t(" + ra + "));"); rc(i, rd); return true;               // neg
-    case 235: emit(rd + " = uint32_t(int32_t(" + ra + ") * int32_t(" + rb + "));"); rc(i, rd); return true; // mullw
+    case 104: emit(rd + " = 0u - " + ra + ";"); rc(i, rd); return true;               // neg
+    case 235: emit(rd + " = " + ra + " * " + rb + ";"); rc(i, rd); return true; // mullw
     case 75: emit(rd + " = uint32_t((int64_t(int32_t(" + ra + ")) * int32_t(" + rb + ")) >> 32);"); rc(i, rd); return true; // mulhw
     case 11: emit(rd + " = uint32_t((uint64_t(" + ra + ") * " + rb + ") >> 32);"); rc(i, rd); return true; // mulhwu
     case 491: emit(F("{ int32_t a_ = int32_t(%s), b_ = int32_t(%s); %s = (b_ == 0 || (a_ == INT32_MIN && b_ == -1)) ? (a_ < 0 ? 0xFFFFFFFFu : 0u) : uint32_t(a_ / b_); }", ra.c_str(), rb.c_str(), rd.c_str())); rc(i, rd); return true; // divw
